@@ -61,6 +61,7 @@ typedef struct {
     bool color_set;
     unsigned int color[3];
     const char *frame_file;
+    int flip_fd;
 } Options;
 
 typedef struct {
@@ -150,7 +151,18 @@ typedef struct {
     IntervalStats kernel_intervals;
     IntervalStats callback_intervals;
     double expected_interval_us;
+    int live_fd;
+    bool live_kernel_monotonic;
+    uint64_t live_dropped;
 } FlipState;
+
+/* One record per completed flip on --flip-fd, in native byte order. Smaller than
+ * PIPE_BUF, so a record is written whole or not at all. */
+typedef struct {
+    uint64_t frame_index;
+    uint64_t kernel_event_ns;      /* 0 unless the kernel stamps CLOCK_MONOTONIC */
+    uint64_t callback_monotonic_ns;
+} LiveFlip;
 
 typedef struct {
     uint64_t frame_index;
@@ -805,6 +817,33 @@ static void interval_stats_add(
     }
 }
 
+/* Never waits: a stalled reader must not delay the next frame. The reader notices a
+ * dropped record as a gap in frame_index. */
+static void report_live_flip(FlipState *state, uint64_t kernel_ns, uint64_t callback_ns) {
+    if (state->live_fd < 0) {
+        return;
+    }
+    LiveFlip record = {
+        .frame_index = state->pending_frame.frame_index,
+        .kernel_event_ns = state->live_kernel_monotonic ? kernel_ns : 0,
+        .callback_monotonic_ns = callback_ns,
+    };
+    if (write(state->live_fd, &record, sizeof(record)) != (ssize_t)sizeof(record)) {
+        state->live_dropped++;
+    }
+}
+
+static int open_live_flips(int fd) {
+    int flags = fcntl(fd, F_GETFL);
+    if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) != 0) {
+        fprintf(stderr, "--flip-fd %d is not usable: %s\n", fd, strerror(errno));
+        return -1;
+    }
+    /* A closed reader must end as a dropped record, not as a killed display process. */
+    signal(SIGPIPE, SIG_IGN);
+    return 0;
+}
+
 static void page_flip_handler(
     int fd, unsigned int frame, unsigned int seconds, unsigned int useconds, void *data
 ) {
@@ -814,6 +853,7 @@ static void page_flip_handler(
                                (uint64_t)useconds * 1000ULL;
     uint64_t callback_monotonic_ns = clock_ns(CLOCK_MONOTONIC);
     uint64_t callback_realtime_ns = clock_ns(CLOCK_REALTIME);
+    report_live_flip(state, kernel_event_ns, callback_monotonic_ns);
     if (state->have_previous_frame &&
         state->pending_frame.frame_index != state->previous_frame_index + 1U) {
         state->frame_indices_contiguous = false;
@@ -1285,6 +1325,7 @@ static void usage(const char *program) {
             "  --color R,G,B       hold background color while toggling patch\n"
             "  --frame-file PATH   two packed frames, even/on then odd/off\n"
             "  --stream            read one continuous packed frame stream from stdin\n"
+            "  --flip-fd FD        with --stream, report each flip on this descriptor\n"
             "  --lease             acquire a Wayland DRM lease for the connector\n"
             "  --lease-discover    enumerate lease offers without requesting a lease\n"
             "  --probe-only        enumerate resources without modesetting\n"
@@ -1351,6 +1392,7 @@ int main(int argc, char **argv) {
         .patch_on = 255,
         .patch_off = 0,
         .patch_corner = "bottom_right",
+        .flip_fd = -1,
     };
     static const struct option long_options[] = {
         {"device", required_argument, NULL, 'd'},
@@ -1368,6 +1410,7 @@ int main(int argc, char **argv) {
         {"color", required_argument, NULL, 'o'},
         {"frame-file", required_argument, NULL, 'F'},
         {"stream", no_argument, NULL, 's'},
+        {"flip-fd", required_argument, NULL, 'l'},
         {"lease", no_argument, NULL, 'L'},
         {"lease-discover", no_argument, NULL, 'D'},
         {"probe-only", no_argument, NULL, 'P'},
@@ -1375,7 +1418,7 @@ int main(int argc, char **argv) {
         {"help", no_argument, NULL, '?'}
     };
     int option;
-    while ((option = getopt_long(argc, argv, "d:c:w:h:r:t:f:n:q:p:a:b:o:F:sLDPj", long_options, NULL)) != -1) {
+    while ((option = getopt_long(argc, argv, "d:c:w:h:r:t:f:n:q:p:a:b:o:F:sl:LDPj", long_options, NULL)) != -1) {
         char *end = NULL;
         switch (option) {
         case 'd': options.device = optarg; break;
@@ -1402,6 +1445,7 @@ int main(int argc, char **argv) {
             break;
         case 'F': options.frame_file = optarg; break;
         case 's': options.stream = true; break;
+        case 'l': options.flip_fd = (int)strtol(optarg, &end, 10); break;
         case 'L': options.lease = true; break;
         case 'D': options.lease_discover = true; break;
         case 'P': options.probe_only = true; break;
@@ -1443,6 +1487,12 @@ int main(int argc, char **argv) {
         return 2;
     }
 
+    if (options.flip_fd != -1 &&
+        (!options.stream || options.flip_fd <= STDERR_FILENO || open_live_flips(options.flip_fd) != 0)) {
+        fprintf(stderr, "--flip-fd requires --stream and an open descriptor above 2\n");
+        return 2;
+    }
+
     if (options.lease_discover) {
         DrmLeaseDiscovery discovery = {0};
         char discovery_error[256] = {0};
@@ -1461,6 +1511,7 @@ int main(int argc, char **argv) {
         .frame_indices_contiguous = true,
         .kernel_sequences_contiguous = true,
         .photodiode_metadata_valid = true,
+        .live_fd = options.flip_fd,
     };
     DumbBuffer buffers[2] = {0};
     DrmLease lease = {.fd = -1, .state = DRM_LEASE_FAILED};
@@ -1502,6 +1553,7 @@ int main(int argc, char **argv) {
         }
     }
     flips.expected_interval_us = 1000000.0 / mode_refresh(&state.mode);
+    flips.live_kernel_monotonic = state.timestamp_capability_known && state.timestamp_monotonic;
     size_t stream_frame_bytes = 0;
     if (options.stream && read_stream_header(&options, &stream_frame_bytes) != 0) {
         goto cleanup;

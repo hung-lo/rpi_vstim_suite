@@ -9,14 +9,9 @@ from pathlib import Path
 from threading import Event, Thread
 from typing import Any
 
-from rpi_vstim.camera import (
-    CameraCaptureSpec,
-    CameraIdentity,
-    LocalCameraSupervisor,
-    build_rpicam_command,
-    enumerate_rpicam_cameras,
-    resolve_camera_identities,
-)
+from rpi_vstim.camera import LocalCameraSupervisor, enumerate_rpicam_cameras
+from rpi_vstim.camera.session import display_interval as _display_interval
+from rpi_vstim.camera.session import resolve_session_cameras as _resolve_cameras
 from rpi_vstim.core.camera import CameraState
 from rpi_vstim.core.config import Config, ConfigError
 from rpi_vstim.core.interrupts import defer_session_signals, session_signals
@@ -31,10 +26,6 @@ from rpi_vstim.protocols.visual_mapping.config import validate_refresh_rate
 
 from .cache import FrameCache, cache_key_for, open_frame_cache
 from .geometry import geometry_snapshot
-
-CAMERA_WIDTH = 640
-CAMERA_HEIGHT = 480
-CAMERA_FPS = 30.0
 
 
 class VisualMappingRunError(RuntimeError):
@@ -84,62 +75,6 @@ def validate_cache(
         frame_size_bytes=size,
         render_settings=values,
     )
-
-
-def _resolve_cameras(config: Config, session_root: Path, enumerate_cameras: Callable):
-    if len(config.cameras.devices) != 2:
-        raise ConfigError("visual-mapping camera acquisition requires two configured local cameras")
-    available = enumerate_cameras()
-    configured = tuple(
-        CameraIdentity(item.id, item.stable_device_identifier, item.expected_family)
-        for item in config.cameras.devices
-    )
-    report = resolve_camera_identities(configured, available)
-    if not report.passed:
-        raise VisualMappingRunError(f"camera identity resolution failed: {report.as_dict()}")
-    resolved = {camera.camera_id: camera for camera in report.resolved}
-    specs: list[CameraCaptureSpec] = []
-    commands: list[list[str]] = []
-    for device in config.cameras.devices:
-        camera = resolved[device.id]
-        spec = CameraCaptureSpec(
-            camera_id=device.id,
-            role=device.role,
-            stable_device_identifier=device.stable_device_identifier,
-            required=True,
-            backend=device.backend,
-            command=(),
-            output_extension="mp4",
-            requested_width_px=CAMERA_WIDTH,
-            requested_height_px=CAMERA_HEIGHT,
-            requested_fps=CAMERA_FPS,
-            pixel_format_or_codec="h264",
-            startup_timeout_s=device.startup_timeout_s,
-            stop_timeout_s=device.stop_timeout_s,
-            stall_timeout_s=device.stall_timeout_s,
-            resolved_camera=camera,
-        )
-        output = session_root / "camera" / device.id / "capture.mp4"
-        command = build_rpicam_command(spec, output, resolved_camera=camera)
-        spec = replace(spec, command=command)
-        specs.append(spec)
-        commands.append(list(command))
-    return tuple(specs), commands
-
-
-def _display_interval(payload: dict[str, Any] | None):
-    if not payload:
-        return None, None
-    if payload.get("kernel_timestamp_clock") == "monotonic":
-        start = payload.get("first_page_flip_kernel_event_ns")
-        end = payload.get("last_page_flip_kernel_event_ns")
-        if start and end:
-            return (int(start), int(end)), "kernel_event_monotonic"
-    start = payload.get("first_page_flip_callback_monotonic_ns")
-    end = payload.get("last_page_flip_callback_monotonic_ns")
-    if start and end:
-        return (int(start), int(end)), "callback_monotonic"
-    return None, None
 
 
 def _frame_event_map(payload: dict[str, Any]) -> dict[int, dict[str, Any]]:

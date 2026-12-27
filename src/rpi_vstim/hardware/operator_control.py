@@ -352,7 +352,7 @@ class OperatorControlService:
                         ownership_path=self.config.paths.reward_hardware_lock_path,
                     )
                 self._backend.start()
-                accounting = WaterAccounting(self.config.operator_controls.max_manual_bait_water_ul)
+                accounting = WaterAccounting.from_config(self.config)
                 self._manual = ManualBaitService.from_config(
                     self._backend,
                     self.config,

@@ -25,7 +25,7 @@ capabilities.
 | Session event logging and direct NVMe recording | Validated, including integrated sessions with zero event drops/errors |
 | Python 3.13 runtime | Validated on the Pi 5; project target is `<3.14` |
 | Lick inputs | BCM26/27 electrically tested; BCM15 center input is not connected/validated |
-| Reward and vacuum GPIO path | GPIO/software line checks performed; complete fluidics and animal calibration remain apparatus work |
+| Reward and vacuum GPIO path | Line checks performed; session control with timed drops, suction, and a water limit is software tested; fluidics and calibration remain apparatus work |
 | Chrony and external NeuroKairos IRIG-H | Validated as optional system services; VStim does not control them |
 | Optical IRIG recovery | Validated separately; downstream acquisition-device timing remains pending |
 | USB audio by itself | Standalone playback characterized; pilot software and a six-trial smoke are available |
@@ -35,9 +35,8 @@ capabilities.
 Still pending are final animal-facing water calibration, audio SPL calibration
 at the mouse position, physical acoustic-onset calibration, photodiode
 visual-onset calibration, and downstream acquisition-device IRIG validation.
-Drifting-grating and retinotopy planners and compatibility wrappers exist, but
-they have not been migrated to or validated through the current Pi KMS display
-runner. See [the Pi 5 deployment notes](docs/pi5_rig.md) and
+Drifting gratings, retinotopy, spout training, and reward conditioning run on the
+current display software, but have not been validated on the Pi yet. See [the Pi 5 deployment notes](docs/pi5_rig.md) and
 [hardware records](docs/hardware/).
 
 ## Current Pi 5 rig
@@ -252,7 +251,8 @@ Two local CSI cameras can record MP4 directly to the session, with operator
 preview and coordinated shutdown. GPIO is profile-configured. Read-only
 diagnostics do not claim pins; the GPIO input example requires an explicit pin.
 GPIO9 is reserved for NeuroKairos IRIG. GPIO23/24 are unassigned on the current
-rig. No reward, vacuum, or airpuff output is activated by the examples. See
+rig. No reward, vacuum, or airpuff output is activated by the examples; real water needs
+`--experimental` and a calibrated profile. See
 [camera workflow](docs/cameras.md) and [GPIO policy](docs/gpio.md).
 
 ## Protocols
@@ -262,6 +262,8 @@ rig. No reward, vacuum, or airpuff output is activated by the examples. See
 | Natural images | Real Pi 5 demo runner and integrated validation are available |
 | Audio pilot | Persistent USB playback, audio-only pilot, and opt-in same-session natural-image/audio coexistence are implemented; the coexistence path passed a ~2-minute Pi 5 run |
 | Drifting gratings | Unified frame rendering, validated cache, preview, seeded plan, and standard session path implemented; software tested; Pi physical validation pending |
+| Spout training | Timed drops with suction, bait, lick criterion, and a water limit; software tested; not run on the Pi yet |
+| Reward conditioning | Images that predict water, with acquisition and reversal; reads the mouse files of the older rigs; software tested; not run on the Pi yet |
 | Retinotopy | Unified moving-bar rendering, validated cache, direction previews, analysis frame plan, and standard session path implemented; software tested; Pi physical validation pending |
 
 Start with [writing a protocol](docs/writing_protocols.md). The intended split
@@ -270,8 +272,8 @@ trial logic. NeuroKairos is external: VStim does not start or stop its sender,
 and never acquires GPIO9. IRIG can support offline timing alignment when it is
 physically recorded by the relevant camera or acquisition system.
 
-Protocol references: [drifting gratings](docs/drifting_gratings.md) and
-[retinotopy](docs/retinotopy.md). The exact frozen migration basis is recorded
+Protocol references: [drifting gratings](docs/drifting_gratings.md),
+[retinotopy](docs/retinotopy.md), and [sessions that deliver water](docs/behavior_sessions.md). The exact frozen migration basis is recorded
 in [the migration audit](docs/visual_mapping_migration_audit.md). The root
 `run_drifting_gratings.py` and `run_retinotopy.py` remain compatibility
 wrappers; use `rpi-vstim drifting-gratings` and `rpi-vstim retinotopy` for the
@@ -313,7 +315,7 @@ instead of creating parallel timing-critical implementations.
                          rpi_rig_monitor
                                 |
                   common operator-control contract
-                     (under development; not on main)
+                         (under development)
                          /                 \
                         /                   \
           rpi_vstim_suite              specialized task repo
@@ -322,8 +324,8 @@ instead of creating parallel timing-critical implementations.
 
 An eventual monitor integration should use a shared operator-control contract;
 it does not require every task to be merged into this repository. See
-[contribution guidance](CONTRIBUTING.md). The operator-control API is not part
-of this `main` branch.
+[contribution guidance](CONTRIBUTING.md). Natural-image runs already support
+[operator control](docs/operator_control_protocol_adapter.md).
 
 ## Licensing
 

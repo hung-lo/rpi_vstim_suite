@@ -5,5 +5,5 @@ from rpi_vstim.cli import main
 
 
 if __name__ == "__main__":
-    raise SystemExit(main(["run", "spout-training", *sys.argv[1:]]))
+    raise SystemExit(main(["spout-training", "run", *sys.argv[1:]]))
 

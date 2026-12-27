@@ -137,7 +137,7 @@ def test_reserved_gpio9_cannot_be_claimed_by_normal_output_backend():
 
 
 def test_irig_role_is_not_a_normal_output_role():
-    with pytest.raises(ValueError, match="only reward and vacuum"):
+    with pytest.raises(ValueError, match="only reward, vacuum, and ttl"):
         LgpioBackend(HardwareConfig(), roles=("irig_output",))
 
 

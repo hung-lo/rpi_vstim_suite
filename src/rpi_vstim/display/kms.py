@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import tempfile
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from rpi_vstim.core.config import DisplayConfig
@@ -20,7 +20,7 @@ from .native_probe import (
 )
 from .photodiode import PhotodiodePatch
 from .renderer import ProductionFrameRenderer
-from .transport import DisplaySequenceFrame
+from .transport import DisplaySequenceFrame, LiveFlip
 
 
 class KmsDisplayBackend:
@@ -127,7 +127,12 @@ class KmsDisplayBackend:
             if frame_path is not None:
                 frame_path.unlink(missing_ok=True)
 
-    def present_sequence(self, frames: Iterable[DisplaySequenceFrame]) -> dict[str, object]:
+    def present_sequence(
+        self,
+        frames: Iterable[DisplaySequenceFrame],
+        *,
+        on_flip: Callable[[LiveFlip], None] | None = None,
+    ) -> dict[str, object]:
         if self.config is None:
             raise RuntimeError("display is not open")
         try:
@@ -140,6 +145,7 @@ class KmsDisplayBackend:
                 patch_on=self.photodiode.on_value,
                 patch_off=self.photodiode.off_value,
                 lease=self.use_lease,
+                on_flip=on_flip,
             )
             validate_acquired_mode(payload, self.config)
             self.last_probe_payload = payload

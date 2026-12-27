@@ -8,7 +8,7 @@ import re
 import signal
 import struct
 import subprocess
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from contextlib import suppress
 from pathlib import Path
 from queue import Empty, Full, Queue
@@ -18,7 +18,7 @@ from typing import Any, BinaryIO
 from rpi_vstim.core.config import DisplayConfig
 
 from .models import DisplayResult
-from .transport import DisplaySequenceFrame
+from .transport import DisplaySequenceFrame, LiveFlip
 
 _STREAM_MAGIC = b"RPIKMS1\0"
 _STREAM_VERSION = 1
@@ -27,6 +27,8 @@ _STREAM_FRAME_HEADER = struct.Struct("<QQBQ7x")
 # 32 packed frames cover bounded image preparation latency at 60 Hz without
 # retaining an unbounded experiment session in memory.
 _STREAM_QUEUE_CAPACITY = 32
+# Frame index, kernel flip time (0 if not CLOCK_MONOTONIC), callback CLOCK_MONOTONIC time.
+_LIVE_FLIP = struct.Struct("=QQQ")
 # After its input ends, the native process restores the display, prints its flip
 # trace and releases the lease. Only a process that misses the deadline is signalled.
 _STREAM_STOP_STEPS = ((None, 10.0), (signal.SIGINT, 5.0), (signal.SIGKILL, 2.0))
@@ -241,11 +243,16 @@ def run_native_sequence(
     patch_on: int = 255,
     patch_off: int = 0,
     lease: bool = False,
+    on_flip: Callable[[LiveFlip], None] | None = None,
 ) -> dict[str, Any]:
     """Run one continuous leased KMS session for a bounded frame stream.
 
     If the stream stops early, the raised exception carries the flip trace of the
     frames already shown as `display_payload`. This includes KeyboardInterrupt.
+
+    `on_flip` is called from a background thread as each frame reaches the screen. It
+    must return quickly; if it raises, the stream ends as failed. An older native build
+    without live flip reporting refuses to start.
     """
     if patch_size <= 0 or not 0 <= patch_on <= 255 or not 0 <= patch_off <= 255:
         raise ValueError("invalid photodiode configuration")
@@ -281,18 +288,31 @@ def run_native_sequence(
     ]
     if lease:
         command.append("--lease")
+    flip_source, flip_sink = os.pipe() if on_flip is not None else (-1, -1)
+    if on_flip is not None:
+        command.extend(("--flip-fd", str(flip_sink)))
 
-    process = subprocess.Popen(
-        command,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=False,
-        # Keep a terminal Ctrl-C away from the display process. This function ends
-        # the stream on a frame boundary instead, which preserves the flip trace.
-        process_group=0,
-        **({"env": _lease_environment()} if lease else {}),
-    )
+    try:
+        process = subprocess.Popen(
+            command,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=False,
+            # Keep a terminal Ctrl-C away from the display process. This function ends
+            # the stream on a frame boundary instead, which preserves the flip trace.
+            process_group=0,
+            pass_fds=(flip_sink,) if on_flip is not None else (),
+            **({"env": _lease_environment()} if lease else {}),
+        )
+    except BaseException:
+        if on_flip is not None:
+            os.close(flip_source)
+        raise
+    finally:
+        if on_flip is not None:
+            # The native process has its own copy; reading ends when that one closes.
+            os.close(flip_sink)
     frame_queue: Queue[DisplaySequenceFrame | None] = Queue(maxsize=_STREAM_QUEUE_CAPACITY)
     stop_producer = Event()
     producer_error: list[BaseException] = []
@@ -304,6 +324,8 @@ def run_native_sequence(
     def produce_frames() -> None:
         try:
             for frame in frames:
+                if producer_error:
+                    return
                 while not stop_producer.is_set():
                     try:
                         frame_queue.put(frame, timeout=0.1)
@@ -367,13 +389,30 @@ def run_native_sequence(
     def read_output(name: str, pipe: BinaryIO) -> None:
         output[name] = pipe.read()
 
+    def read_flips() -> None:
+        with open(flip_source, "rb", buffering=0) as source:
+            pending = b""
+            while chunk := source.read(_LIVE_FLIP.size * 64):
+                pending += chunk
+                usable = len(pending) - len(pending) % _LIVE_FLIP.size
+                records, pending = pending[:usable], pending[usable:]
+                for frame_index, kernel_ns, callback_ns in _LIVE_FLIP.iter_unpack(records):
+                    if producer_error:
+                        continue
+                    try:
+                        on_flip(LiveFlip(frame_index, kernel_ns or callback_ns, callback_ns))
+                    except Exception as exc:  # noqa: BLE001 — ends the stream as failed
+                        producer_error.append(exc)
+
     assert process.stdout is not None
     assert process.stderr is not None
     # A trace is larger than a pipe buffer, so something must always be reading it.
-    readers = (
+    readers = [
         Thread(target=read_output, args=("stdout", process.stdout), daemon=True),
         Thread(target=read_output, args=("stderr", process.stderr), daemon=True),
-    )
+    ]
+    if on_flip is not None:
+        readers.append(Thread(target=read_flips, name="rpi-vstim-live-flips", daemon=True))
     producer = Thread(target=produce_frames, name="rpi-vstim-kms-stream-producer", daemon=True)
     writer = Thread(target=write_frames, name="rpi-vstim-kms-stream-writer", daemon=True)
     try:

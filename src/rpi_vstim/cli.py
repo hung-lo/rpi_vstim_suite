@@ -17,6 +17,8 @@ from pathlib import Path
 
 from . import __version__
 from .audio import AudioError, FakeAudio, SoundDeviceAudio
+from .behavior_cli import COMMANDS as BEHAVIOR_COMMANDS
+from .behavior_cli import add_behavior_parsers, behavior_command
 from .control import (
     ExperimentControl,
     ExperimentState,
@@ -313,8 +315,13 @@ def build_parser() -> argparse.ArgumentParser:
     validate = config_commands.add_parser("validate")
     validate.add_argument("path", type=Path, nargs="?", help="TOML file")
     validate.add_argument("--experimental", action="store_true")
+    legacy = config_commands.add_parser(
+        "import-legacy", help="turn an older rig's JSON settings into a TOML file and a report"
+    )
+    legacy.add_argument("legacy_json", type=Path)
+    legacy.add_argument("--output", type=Path, help="default: beside the JSON file")
 
-    run = commands.add_parser("run", help="reserved protocol entry point")
+    run = commands.add_parser("run", help="check or simulate a protocol's plan")
     run.add_argument("protocol", choices=[p.name for p in available_protocols()])
     run.add_argument("--camera", action="store_true", help="enable configured local cameras")
     run.add_argument("--cameras", help="comma-separated configured local camera IDs or 'all'")
@@ -423,6 +430,8 @@ def build_parser() -> argparse.ArgumentParser:
                 command.add_argument("--simulate", action="store_true", help="use the fake display backend")
                 command.add_argument("--native-binary", type=Path)
                 command.add_argument("--json", action="store_true", dest="as_json")
+
+    add_behavior_parsers(commands)
 
     virtual = commands.add_parser("virtual-run", help="run a production-shaped virtual rig")
     virtual.add_argument("protocol", choices=[p.name for p in available_protocols()])
@@ -852,6 +861,8 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command in {"drifting-gratings", "retinotopy"}:
         return _visual_mapping_command(args)
+    if args.command in BEHAVIOR_COMMANDS:
+        return behavior_command(args)
     if args.command == "audio-pilot":
         try:
             config = load_config(args.config)
@@ -1284,6 +1295,11 @@ def main(argv: list[str] | None = None) -> int:
             print(f"KMS command failed: {exc}", file=sys.stderr)
             return 2
         return 0
+    if args.command == "config" and args.config_command == "import-legacy":
+        from .tools.migrate_config import main as import_legacy_main
+
+        output = [] if args.output is None else ["--output", str(args.output)]
+        return import_legacy_main([str(args.legacy_json), *output])
     if args.command == "config" and args.config_command == "validate":
         try:
             config = load_config(args.path)
@@ -1360,7 +1376,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"degraded: {', '.join(result.degraded)}")
             return 0 if result.ok else 1
         print(
-            f"protocol '{args.protocol}' is a Phase 00 placeholder; no experiment was started",
+            f"nothing was started. To run an experiment, use `rpi-vstim {args.protocol} run` "
+            "(see its --help); `run` only offers --dry-run and --simulate",
             file=sys.stderr,
         )
         return 2

@@ -6,6 +6,9 @@ from dataclasses import dataclass, field
 from rpi_vstim.core.plan import PlannedEvent, SessionPlan, with_frame_offsets
 
 
+BAIT_MODES = ("manual", "auto", "none")
+
+
 @dataclass(frozen=True)
 class SpoutTrainingSettings:
     max_rewards: int = 60
@@ -18,8 +21,27 @@ class SpoutTrainingSettings:
     suction_delay_s: float = 2.5
     refresh_hz: float = 60.0
     seed: int = 0
+    mouse_id: str = "mouse"
+    bait_mode: str = "manual"
+    bait_drops: int = 2
+    bait_interval_s: float = 5.0
+    settle_s: float = 30.0
+    start_delay_s: float = 0.0
+    lick_channel: str = "lick_left"
+    max_reward_lateness_ms: float = 100.0
+    simulate_retrieval: bool = False
 
     def __post_init__(self) -> None:
+        if self.bait_mode not in BAIT_MODES:
+            raise ValueError(f"bait_mode must be one of {', '.join(BAIT_MODES)}")
+        if self.bait_drops < 0 or min(
+            self.bait_interval_s, self.settle_s, self.start_delay_s
+        ) < 0:
+            raise ValueError("bait drops and delays must not be negative")
+        if self.lick_channel not in {"lick_left", "lick_right"}:
+            raise ValueError("lick_channel must be lick_left or lick_right")
+        if self.max_reward_lateness_ms <= 0:
+            raise ValueError("max_reward_lateness_ms must be positive")
         if self.max_rewards < 1 or self.criterion_window < 1 or self.criterion_min_rewards < 1:
             raise ValueError("reward counts and criterion window must be positive")
         if self.interval_min_s <= 0 or self.interval_max_s < self.interval_min_s:

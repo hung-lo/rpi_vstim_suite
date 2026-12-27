@@ -16,5 +16,10 @@ left/right software lick path and physical
 software and line-level checks exist; complete fluidics, spout, water
 calibration, and vacuum plumbing remain deployment-specific.
 
+`ttl_pin_bcm` is an optional pulse output for a recorder, with `ttl_active_level`,
+`ttl_initial_level`, and `ttl_pulse_ms`. Reward conditioning sends one at each image onset
+with `--ttl`. No pin is assigned to it on the current rig.
+
 No example automatically toggles reward, vacuum, airpuff, sound triggers, or
-GPIO9. Output control requires an explicit calibrated hardware task.
+GPIO9. The [sessions that deliver water](behavior_sessions.md) need `--experimental` and a
+calibrated profile.

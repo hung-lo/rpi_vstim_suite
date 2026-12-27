@@ -15,9 +15,12 @@ that useful measurement workflow but uses the production Pi 5 `lgpio` backend
 and never generates an internal pulse train:
 
 ```bash
-PYTHONPATH=src python -m rpi_vstim.tools.calibrate_reward \
-  --config config/rigs/pi5_reward.toml \
-  --output-dir /mnt/hd/reward-calibration/2026-XX-XX \
+# Once per rig. Git ignores *_local.toml; set reward_active_level in the copy.
+cp config/rigs/pi5_reward.example.toml config/rigs/rig-01_local.toml
+
+python -m rpi_vstim.tools.calibrate_reward \
+  --config config/rigs/rig-01_local.toml \
+  --output-dir /mnt/behavbox_ssd/reward-calibration/2026-XX-XX \
   --rig-id rig-01 --calibration-id rig-01-2026-XX-XX \
   --durations-ms 50,75,100,125 --delivery-count 100 --execute
 ```
@@ -45,7 +48,8 @@ documents and the frozen legacy-source notes still mention pulse timing and
 the old reward profile; they are reference/audit material, not production
 configuration. The config loader rejects those legacy field names, including
 when nested in protocol parameters, and never multiplies a legacy duration by
-six.
+six. `rpi-vstim config import-legacy <settings.json>` takes over the other settings of an
+older rig, and lists in a report what it left out.
 
 ## Profile contract
 

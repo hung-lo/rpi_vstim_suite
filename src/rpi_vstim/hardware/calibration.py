@@ -6,7 +6,6 @@ import csv
 import json
 import math
 import struct
-import subprocess
 import zlib
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
@@ -14,6 +13,8 @@ from datetime import UTC, datetime
 from itertools import pairwise
 from pathlib import Path
 from typing import Any
+
+from rpi_vstim.core.provenance import resolve_source_commit
 
 from .reward import DELIVERY_MODE, REWARD_GPIO_BCM, REWARD_ROLE
 
@@ -410,7 +411,4 @@ def write_png_curve(profile: CalibrationProfile, path: Path | str) -> None:
 
 
 def current_commit() -> str:
-    try:
-        return subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-    except (OSError, subprocess.CalledProcessError):
-        return "unknown"
+    return resolve_source_commit()

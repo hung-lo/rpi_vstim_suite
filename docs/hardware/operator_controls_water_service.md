@@ -40,11 +40,9 @@ uncertain/partial delivery.
 `run_simulated_session()` calls `compose_session_reward_controls()` with the
 simulated reward backend, keyboard enabled, and physical-button construction
 disabled. Thus a production-like configuration may enable GPIO23 without
-claiming it in simulation. The repository currently has no separate real
-protocol session runner: `rpi-vstim run` still reports the Phase 00 placeholder.
-When that runner is added, its session-start boundary must call the same helper
-with the production `LgpioBackend` and physical-button construction enabled;
-real in-session operator control is not claimed until that path exists.
+claiming it in simulation. [Spout training and reward
+conditioning](../behavior_sessions.md) do not use this helper or the physical button: their
+valve process gives bait on a key press in the session's own terminal, with the same limits.
 
 ## Normal baiting
 

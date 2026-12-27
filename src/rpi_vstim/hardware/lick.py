@@ -60,8 +60,3 @@ class LickClassifier:
             return False
         self._last_classified_ns = timestamp_ns
         return True
-
-
-class LickInput:
-    def start(self) -> None:
-        raise NotImplementedError("lick capture starts after Phase 00")

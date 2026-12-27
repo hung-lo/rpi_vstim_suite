@@ -1,11 +1,16 @@
 # Reward timing
 
-Overnight groundwork contains hardware-free reward planning only: permanent
-14-image assignment groups, explicit acquisition/reversal state, 50-trial
-8:3:1 blocks, and the frozen 10-block production schedule of 220 eligible
-cues, 198 scheduled rewards, and 22 scheduled omissions. It does not actuate
-water, suction, or lick hardware. The legacy Box151 calibration is reference
-only and is not a Pi 5 default.
+Each mouse has a permanent assignment of 14 images and an explicit acquisition or
+reversal phase. A session has ten 50-trial blocks (8:3:1): 220 eligible cues, of which 198
+are rewarded and 22 are omissions. [Sessions that deliver water](behavior_sessions.md)
+explains how to run it. The legacy Box151 calibration is reference only and is not a Pi 5
+default.
+
+Water and suction are scheduled from the time of the image's first frame, as reported by the
+display hardware. The valve process runs apart from the display and opens the valve at that
+deadline, or not at all if it is more than `max_reward_lateness_ms` late (50 ms by default).
+These are software times: the physical onset of light and water still needs a photodiode and
+a measurement at the spout.
 
 ## Unified delivery semantics
 

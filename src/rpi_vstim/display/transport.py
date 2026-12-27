@@ -6,6 +6,7 @@ import time
 from collections import deque
 from dataclasses import dataclass
 from threading import Condition
+from typing import NamedTuple
 
 from .sequence import FrameTransportAborted, FrameTransportBackpressure, FrameTransportClosed
 
@@ -25,6 +26,15 @@ class DisplaySequenceMetadata:
 class DisplaySequenceFrame:
     metadata: DisplaySequenceMetadata
     payload: bytes
+
+
+class LiveFlip(NamedTuple):
+    """A frame that has just reached the screen, reported while the stream runs."""
+
+    frame_index: int
+    monotonic_ns: int
+    """Kernel page-flip time, or the callback time if the kernel uses another clock."""
+    callback_monotonic_ns: int
 
 
 class DisplaySequenceLease:

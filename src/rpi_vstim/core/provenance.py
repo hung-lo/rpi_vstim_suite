@@ -12,11 +12,15 @@ from .timestamps import utc_ns
 def resolve_source_commit() -> str:
     if value := os.environ.get("RPI_VSTIM_SOURCE_COMMIT"):
         return value
+    root = Path(__file__).resolve().parents[3]
+    try:
+        # Written by scripts/deploy_pi5.sh, since a release has no Git history.
+        return (root / ".source-commit").read_text(encoding="ascii").strip()
+    except (OSError, ValueError):
+        pass
     try:
         return subprocess.check_output(
-            ["git", "rev-parse", "HEAD"],
-            cwd=Path(__file__).resolve().parents[3],
-            text=True,
+            ["git", "rev-parse", "HEAD"], cwd=root, text=True, stderr=subprocess.DEVNULL
         ).strip()
     except (OSError, subprocess.CalledProcessError):
         return "unknown"

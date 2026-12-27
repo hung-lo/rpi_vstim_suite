@@ -198,6 +198,7 @@ def test_water_accounting_separates_task_and_manual_bait():
         "operator_bait_water_ul": 3,
         "total_delivered_water_ul": 5,
         "max_manual_bait_water_ul": 5,
+        "max_session_water_ul": None,
     }
     with pytest.raises(WaterLimitError):
         accounting.reserve_manual_bait(3)

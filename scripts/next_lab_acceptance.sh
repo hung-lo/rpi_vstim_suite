@@ -22,8 +22,8 @@ Safe checks:
   rpi-vstim hardware kms-probe --config /path/to/production.toml --lease --json
   rpi-vstim hardware kms-render-smoke --config /path/to/production.toml --frames 300 --lease --json
   v4l2-ctl --list-devices
-  findmnt --target /mnt/experiment-ssd
-  rpi-vstim inspect-session /mnt/experiment-ssd/<session-id> --json
+  findmnt --target /mnt/behavbox_ssd
+  rpi-vstim inspect-session /mnt/behavbox_ssd/sessions/<session-id> --json
 
 Never format disks, change fstab, reboot, touch GPIO, or deliver reward.
 Photodiode acceptance remains deferred until a sensor is available.
@@ -34,8 +34,8 @@ if [[ "$mode" == "dry-run" ]]; then
 Write-heavy stages are withheld. Re-run on the Pi with --write-heavy only
 after recording the SSD identity and confirming the configured root is not the
 SD card, /, or a temporary directory:
-  rpi-vstim camera-acceptance --config /path/to/production.toml
-  rpi-vstim inspect-session /mnt/experiment-ssd/<session-id> --json
+  python examples/dual_camera_recording.py --config /path/to/production.toml --seconds 60
+  rpi-vstim inspect-session /mnt/behavbox_ssd/sessions/<session-id> --json
 EOF
 else
   echo "write-heavy mode selected; operator confirmation is still required before each camera/storage run."

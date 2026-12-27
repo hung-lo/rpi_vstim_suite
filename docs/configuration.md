@@ -22,6 +22,12 @@ The supplied neutral profiles use temporary output for safe learning; choose
 a persistent storage root before collecting real data. Package defaults use
 `~/rpi_vstim/` and never point into the checkout.
 
+`pi5_reward.example.toml` is the profile for [sessions that deliver
+water](behavior_sessions.md). Its missing valve settings keep real water refused until they
+are measured. `suction_duration_ms` (at most 2000), `max_session_water_ul`, and
+`ttl_pulse_ms` (at most 1000) are checked when the file is read. A reward opening is at most
+1000 ms.
+
 Generic and simulation profiles set GPIO roles to `-1` (unassigned). Fill
 verified BCM numbers before using those inputs or outputs on a new rig.
 They do not assume a WAV Trigger, NeuroKairos, camera topology, or SSD UUID.
