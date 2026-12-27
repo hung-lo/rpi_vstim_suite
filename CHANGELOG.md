@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Every session now checks when it starts and ends whether its UTC times still match the
+  system clock, which also times the IRIG signal, and whether the clock was synchronized
+  and the IRIG sender was running. See `clock_status.json` and `docs/timing.md`.
+- `retinotopy_frame_plan.csv` has the UTC time of every bar position (`first_kms_utc_ns`).
+- `rpi-vstim doctor` looks for the IRIG sender under its real name, `irig-sender`, and
+  shows whether the system clock is synchronized.
 - Added real sessions for spout training and reward conditioning (`rpi-vstim
   spout-training run`, `rpi-vstim reward-conditioning run` and `inspect`), with timed drops,
   suction, licks, cameras, and the output files and mouse files of the older rigs. They have

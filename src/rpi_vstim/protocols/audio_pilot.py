@@ -12,6 +12,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from rpi_vstim.audio import AudioError, AudioOutput, load_pilot_clips
+from rpi_vstim.core.clock_check import ClockCheck
 from rpi_vstim.core.config import Config
 from rpi_vstim.core.session import atomic_write_json, new_session
 from rpi_vstim.events import SessionClock, UnifiedEventStream
@@ -86,6 +87,7 @@ def run_audio_pilot(
     *,
     session_id: str,
     asset_root: Path = ASSET_ROOT,
+    simulated: bool = False,
     sleep: Callable[[float], None] = time.sleep,
     monotonic_ns: Callable[[], int] = time.monotonic_ns,
 ) -> dict[str, object]:
@@ -95,6 +97,7 @@ def run_audio_pilot(
                           seed=settings.seed)
     session.write_initial_outputs()
     clock = SessionClock.start(session_id)
+    clock_check = ClockCheck(clock, session.context.session_root, simulated=simulated)
     events = None
     latencies_ms: list[float] = []
     failure: BaseException | None = None
@@ -136,6 +139,7 @@ def run_audio_pilot(
                                                    sort_keys=True))
 
         emit("CLOCK_SYNC", monotonic_ns(), **clock.sync_fields())
+        clock_check.start()
         audio.prepare(clips, settings.gains_db)
         deadline_ns = monotonic_ns() + round(settings.initial_silence_s * 1e9)
         for trial in plan:
@@ -177,6 +181,7 @@ def run_audio_pilot(
                 diagnostics = audio.diagnostics()
                 events.emit_reliable("AUDIO_SUMMARY", **diagnostics,
                                      request_to_callback_latency_ms=latencies_ms)
+                clock_check.finish(events.emit_reliable)
                 event_diagnostics = events.close()
                 if event_diagnostics["dropped_count"] or event_diagnostics["error_count"]:
                     cleanup_errors.append(f"event writer: {event_diagnostics}")

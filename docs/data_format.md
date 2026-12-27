@@ -15,6 +15,9 @@ sequence IDs, photodiode intent, and protocol metadata. Camera recordings are
 in `camera/<id>/` of the session. [Sessions that deliver water](behavior_sessions.md) add
 CSV and JSON files with the names and columns of the older rigs.
 
+`clock_status.json` says whether the UTC times of the session can be compared with an IRIG
+recording; see [timing](timing.md#clock-check).
+
 Reward plans distinguish `reward_scheduled` from `reward_delivered`; planned
 events use `null` for the latter until a runtime observation exists. Eligible
 roles carry frozen-source trajectory metadata and ten-block software plans use

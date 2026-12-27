@@ -448,8 +448,9 @@ def test_retinotopy_59_82hz_refresh_mapping_and_complete_analysis_frame_plan(tmp
         "frame_index": rows[0]["first_nominal_display_refresh_index"],
         "kernel_event_ns": 123,
         "callback_monotonic_ns": 124,
-    }])
+    }], lambda flip: flip["kernel_event_ns"] + 1000)
     assert rows[0]["first_kms_kernel_event_ns"] == 123
+    assert (rows[0]["first_kms_utc_ns"], rows[1]["first_kms_utc_ns"]) == (1123, "")
     path = tmp_path / "retinotopy_frame_plan.csv"
     write_frame_plan(path, rows)
     with path.open(encoding="utf-8", newline="") as handle:

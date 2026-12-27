@@ -13,6 +13,7 @@ from rpi_vstim.camera import LocalCameraSupervisor, enumerate_rpicam_cameras
 from rpi_vstim.camera.session import display_interval as _display_interval
 from rpi_vstim.camera.session import resolve_session_cameras as _resolve_cameras
 from rpi_vstim.core.camera import CameraState
+from rpi_vstim.core.clock_check import ClockCheck
 from rpi_vstim.core.config import Config, ConfigError
 from rpi_vstim.core.interrupts import defer_session_signals, session_signals
 from rpi_vstim.core.preflight import PreflightReport
@@ -306,7 +307,12 @@ def _record_display_payload(
             update_actual_kms_mapping,
             write_frame_plan,
         )
-        update_actual_kms_mapping(frame_rows, payload.get("flip_events", []))
+
+        def flip_utc_ns(flip: dict[str, Any]) -> int | str:
+            shown_ns = _trace_time(flip, payload)
+            return "" if shown_ns is None else clock.fields(shown_ns)["utc_ns"]
+
+        update_actual_kms_mapping(frame_rows, payload.get("flip_events", []), flip_utc_ns)
         write_frame_plan(session.context.session_root / "retinotopy_frame_plan.csv", frame_rows)
     session.write_display_result(payload)
     atomic_write_json(session.context.session_root / "kms_timing_trace.json", payload)
@@ -375,6 +381,7 @@ def run_visual_mapping(
     events = UnifiedEventStream(
         session.context.session_root / "events.jsonl", session_id=session_id, clock=clock
     )
+    clock_check = ClockCheck(clock, session.context.session_root, simulated=simulate)
     display = display_factory() if display_factory else (
         FakeDisplayBackend() if simulate else KmsDisplayBackend(native_binary=native_binary, use_lease=True)
     )
@@ -399,6 +406,7 @@ def run_visual_mapping(
         events.emit_reliable(
             "CLOCK_SYNC", source_monotonic_ns=clock.reference_monotonic_ns, **clock.sync_fields()
         )
+        clock_check.start()
         plan_value = plan.as_dict()
         plan_value["metadata"].update({
             "source_commit": session.context.source_commit,
@@ -652,6 +660,7 @@ def run_visual_mapping(
         except Exception as exc:  # noqa: BLE001 - continue session finalization
             cleanup_errors.append(f"display cleanup: {exc}")
         try:
+            clock_check.finish(events.emit_reliable)
             events.emit_reliable("SESSION_END", status=status, error=error)
             event_diagnostics = events.close()
         except Exception as exc:  # noqa: BLE001 - retain remaining cleanup diagnostics

@@ -143,6 +143,7 @@ def test_assets_preload_and_fake_session(tmp_path):
         "AUDIO_TRIAL_END",
     ]
     assert [event["event"] for event in events].count("AUDIO_CALLBACK_START") == 30
+    assert events[-1]["event"] == "CLOCK_CHECK"
     request = events[2]
     assert request["trial_index"] == 1
     assert request["stimulus_id"] == audio.played[0]
