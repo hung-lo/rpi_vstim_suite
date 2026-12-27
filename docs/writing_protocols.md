@@ -26,7 +26,16 @@ can also be a normal script using the public service modules.
 The [natural-image protocol](../src/rpi_vstim/protocols/natural_images/) shows
 deterministic planning and selection. Its current Pi 5 runner in
 `core.natural_image_demo` integrates KMS, cameras, licks, logs, and storage.
-Supply your own image corpus; this repository grants no dataset rights.
+The images are in `assets/natural_images/stringer_natimg2800_center_crop/`, under their
+own license (CC BY-NC 4.0); a profile can name another folder with `asset_root`.
+
+A protocol that gives water uses `protocols.behavior.BehaviorSession`, which runs the
+display, the valve and lick process, and the cameras together, and closes the valves first
+whatever ends the session. A protocol provides three things: its plan, a function that runs
+in the main thread, and a function that writes its files. [Spout
+training](../src/rpi_vstim/protocols/spout_training/runner.py) is the shorter example. Use
+`BehaviorSession.record` for events, and time actions from the flip that the display
+reports, never from when a frame was sent.
 
 The new visual-mapping runners demonstrate pre-rendered, checksum-validated
 frame caches on the existing KMS/session/camera/event services. See [drifting

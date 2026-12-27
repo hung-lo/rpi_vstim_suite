@@ -27,6 +27,15 @@ group so a terminal Ctrl-C reaches only Python. If the native process is signall
 directly or a page flip fails, it prints the trace with `"aborted": true` and exits
 nonzero.
 
+## Live flips
+
+`--stream --flip-fd FD` also reports each flip as it happens, on an inherited file
+descriptor. Each record is 24 bytes in native byte order: the frame index, the kernel time of
+the flip (0 if the kernel clock is not monotonic), and the time of its callback, all
+unsigned 64-bit integers in nanoseconds. Records are dropped rather than waited for when the
+reader falls behind, so a reader must check that indexes are contiguous; the trace at the
+end is always complete. In Python this is `present_sequence(frames, on_flip=...)`.
+
 The native DRM code remains hardware-specific. A Pi build must still validate
 the actual dumb-buffer path, page-flip completion, connector ownership,
 continuous frame/index/kernel-sequence accounting, and recovery after an

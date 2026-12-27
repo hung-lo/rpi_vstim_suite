@@ -23,6 +23,6 @@ overflow, serialization errors, and worker send errors are counted and are
 non-fatal unless the caller marks telemetry as required. `rpi-vstim telemetry
 demo` and `rpi-vstim telemetry benchmark` exercise only a loopback receiver.
 
-The current simulated and virtual runtimes still inject null/in-memory
-publishers. Wiring the UDP publisher into the future real unified session
-runner, and validating it against the separate monitor, remain separate gates.
+Spout training and reward conditioning publish through it when `telemetry.enabled` is
+set: one packet per drop or trial, and one at the end. The simulated and virtual runtimes
+inject null/in-memory publishers. Validation against the separate monitor is still open.

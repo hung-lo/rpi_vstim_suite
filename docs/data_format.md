@@ -11,11 +11,9 @@ reproducibility. Sessions with configured fake cameras also write a bounded
 `camera_manifest.json`.
 
 Simulation plans include stable event IDs, frame offsets, phase, trial and
-sequence IDs, photodiode intent, and protocol metadata. Hardware event, lick,
-camera media, and QC files remain reserved for later phases. Camera outputs
-will be local per-camera session artifacts; they must not depend on a second
-camera Pi or SSH transfer and must retain the legacy names documented in the
-implementation plan where compatibility requires it.
+sequence IDs, photodiode intent, and protocol metadata. Camera recordings are
+in `camera/<id>/` of the session. [Sessions that deliver water](behavior_sessions.md) add
+CSV and JSON files with the names and columns of the older rigs.
 
 Reward plans distinguish `reward_scheduled` from `reward_delivered`; planned
 events use `null` for the latter until a runtime observation exists. Eligible

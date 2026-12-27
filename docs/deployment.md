@@ -1,33 +1,51 @@
-# Deployment and hardware boundaries
+# Deployment
 
-Production deployment remains deferred while the experiment SSD is absent.
-The current Phase 2 audit is recorded in
-`docs/hardware/pi5_phase2_audit_2026-09-25.md`; it preserves the observed
-`/etc/fstab` reference to `/mnt/behavbox_ssd` and does not invent an `/mnt/hd`
-mapping.
+One Pi 5 runs an experiment, with its screen, two local cameras, and valves. SSH is used to
+install and inspect it, not to control cameras or move video. Sessions are written to the
+SSD at `/mnt/behavbox_ssd/sessions` (see [storage](storage.md)); the wiring is in
+[current Pi 5 rig](pi5_rig.md).
 
-The permanent Pi deployment target is `/home/pi/rpi_vstim_suite`, cloned from
-the `codex/pre-hardware-rc-hardening` branch. Keep
-`/home/pi/rpi_vstim_suite-345d8ee` intact as the temporary rollback snapshot
-until the Git checkout, natural-image asset digest, system-site-package venv,
-and hardware smoke test have all passed. The 2026-10-07 migration attempt did
-not create the checkout because Pi-to-GitHub SSH stopped at `Host key
-verification failed`; no source snapshot, SSD, mount, or `/etc/fstab` state
-was changed.
+There are two ways to install the code on the Pi. Use one of them for a rig.
 
-The package now provides a read-only display discovery command:
+## A Git checkout
+
+This is how the current rig was set up: a clone in `/home/pi/rpi_vstim_suite`, as in
+[getting started](getting_started.md). To update it:
 
 ```bash
-rpi-vstim hardware display-probe \
-  --config config/rigs/pi5_dual_display_provisional.example.toml --json
+git pull
+make -C native/kms_display
+rpi-vstim doctor --config config/rigs/pi5_natural_image_demo.example.toml
 ```
 
-The current physically verified roles are HDMI-A-2 for visual stimulus and
-HDMI-A-1 for camera preview. The roles remain configuration, not protocol
-constants, and can be swapped without code changes if the final screen or cable
-layout changes. The command does not set modes or present frames. The explicit
-native KMS smoke command performs short page-flip testing only when the caller
-has confirmed DRM ownership and can restore the saved CRTC state.
+Note the commit (`git rev-parse HEAD`) before you update, so that you can go back to it.
 
-The production experiment target is one Pi 5 with two local cameras. SSH is a
-deployment/audit transport only, not a camera-control or video-transfer path.
+## Versioned releases
+
+These scripts keep each version in a folder of its own, so that going back takes one
+command. They have been tested against a pretend Pi, **not on the real one yet**. They do
+not touch an existing checkout, sessions, mouse files, or settings.
+
+```text
+~/rpi_vstim_releases/releases/<commit>/   one complete copy of the code each
+~/rpi_vstim_releases/current              link to the version in use
+```
+
+1. On a new Pi, run `scripts/bootstrap_pi5.sh`. It reports what is missing and prints the
+   install command, but installs nothing.
+2. On your computer, commit your changes and run `scripts/deploy_pi5.sh --dry-run`, then
+   `scripts/deploy_pi5.sh`. It runs the tests, copies the commit, and installs it. The new
+   version is used only after it built and passed a simulated session on the Pi.
+3. On the Pi, start sessions with `~/rpi_vstim_releases/current/.venv/bin/rpi-vstim`.
+
+Keep rig profiles outside the release folders, for example in `~/.config/rpi_vstim/`. Paths
+in a profile are relative to the profile, so write absolute paths there.
+
+[Rollback](rollback.md) explains how to go back.
+
+## Other scripts
+
+- `scripts/audit_pi5.sh` reads the state of the Pi; `scripts/collect_hardware_report.sh`
+  saves that in a dated file that Git ignores.
+- `scripts/sync_monitor_assets.sh <user@monitor:/path>` copies the natural images to the
+  separate monitor Pi, which shows them by file name.

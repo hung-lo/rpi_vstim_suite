@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Added real sessions for spout training and reward conditioning (`rpi-vstim
+  spout-training run`, `rpi-vstim reward-conditioning run` and `inspect`), with timed drops,
+  suction, licks, cameras, and the output files and mouse files of the older rigs. They have
+  not been run on a Pi yet. See `docs/behavior_sessions.md`.
+- Real water needs `--experimental`, a calibrated drop volume, and the new
+  `max_session_water_ul` limit, which covers rewards and bait together.
+- Added suction and a TTL pulse output (`suction_duration_ms`, `ttl_*` settings).
+- `kms_probe` can report flips while it runs (`--flip-fd`). **Build it again on the Pi**
+  (`make -C native/kms_display`) before a session that delivers water.
+- Added deployment and rollback scripts that keep each version in its own folder, and
+  scripts that check a new Pi, save a hardware report, and copy images to the monitor.
+- Added `rpi-vstim config import-legacy`, and tools that convert and check the images.
+- `run_spout_training.py` and `run_stringer_reward_conditioning.py` now start real sessions;
+  add `--simulate` to try them.
 - Interrupted natural-image sessions keep the onset times of everything already
   shown, and `kill` or a dropped SSH connection now finalizes the session like
   Ctrl-C. A failed display or audio device keeps the trace as well.
