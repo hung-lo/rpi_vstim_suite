@@ -27,8 +27,9 @@ from rpi_vstim.camera import (
 from rpi_vstim.core.assets import AssetPreparer, AssetResolver, build_selected_asset_manifest
 from rpi_vstim.core.camera import CameraState
 from rpi_vstim.core.config import Config, ConfigError
+from rpi_vstim.core.interrupts import defer_session_signals, session_signals
 from rpi_vstim.core.preflight import PreflightReport
-from rpi_vstim.core.session import atomic_write_json, new_session
+from rpi_vstim.core.session import SessionOutput, atomic_write_json, new_session
 from rpi_vstim.core.unified_events import SessionClock, UnifiedEventStream
 from rpi_vstim.display.kms import KmsDisplayBackend
 from rpi_vstim.display.photodiode import PhotodiodePatch
@@ -460,7 +461,7 @@ def _emit_display_boundary_events(
     first_callback = payload.get("first_page_flip_callback_monotonic_ns")
     total_frames = int(payload.get("completed_frame_count", plan.total_frames))
     for event in plan.events:
-        if not event.frame_count:
+        if not event.frame_count or event.planned_start_frame >= total_frames:
             continue
         source, timing = _trace_timestamp(
             payload,
@@ -489,22 +490,31 @@ def _emit_display_boundary_events(
                 image_sha256=entry.sha256,
                 **fields,
             )
-            end_source, end_timing = _trace_timestamp(
-                payload,
-                event.planned_start_frame + event.frame_count,
-                traces=traces,
-                fallback_start_ns=int(first_callback) if first_callback else None,
-                refresh_hz=refresh_hz,
-            )
-            stream.emit_reliable(
-                "IMAGE_OFFSET",
-                source_monotonic_ns=end_source,
-                image_index=int(event.trial_id or 0),
-                filename=filename,
-                image_sha256=entry.sha256,
-                logical_frame_index=event.planned_start_frame + event.frame_count,
-                timing_source=end_timing["timing_source"],
-            )
+            if event.planned_start_frame + event.frame_count <= total_frames:
+                end_source, end_timing = _trace_timestamp(
+                    payload,
+                    event.planned_start_frame + event.frame_count,
+                    traces=traces,
+                    fallback_start_ns=int(first_callback) if first_callback else None,
+                    refresh_hz=refresh_hz,
+                )
+                stream.emit_reliable(
+                    "IMAGE_OFFSET",
+                    source_monotonic_ns=end_source,
+                    image_index=int(event.trial_id or 0),
+                    filename=filename,
+                    image_sha256=entry.sha256,
+                    logical_frame_index=event.planned_start_frame + event.frame_count,
+                    timing_source=end_timing["timing_source"],
+                )
+            else:
+                stream.emit_reliable(
+                    "STIMULUS_TRUNCATED",
+                    logical_frame_index=event.planned_start_frame,
+                    completed_frame_count=total_frames,
+                    trial_id=event.trial_id,
+                    filename=filename,
+                )
         else:
             stream.emit_reliable("GRAY_ONSET", source_monotonic_ns=source, **fields)
     if total_frames:
@@ -516,6 +526,37 @@ def _emit_display_boundary_events(
             missed_vblank_count=payload.get("missed_vblank_count"),
             estimated_dropped_frame_count=payload.get("estimated_dropped_frame_count"),
         )
+
+
+def _record_display_payload(
+    events: UnifiedEventStream,
+    session: SessionOutput,
+    plan: Any,
+    payload: dict[str, Any],
+    *,
+    manifest: Any,
+    refresh_hz: float,
+) -> None:
+    """Save the flip trace of a sequence, whether it finished or stopped early."""
+    first_callback = payload.get("first_page_flip_callback_monotonic_ns")
+    events.emit(
+        "DISPLAY_ACQUIRED",
+        source_monotonic_ns=int(first_callback) if first_callback else None,
+        connector=payload.get("connector"),
+        ownership=payload.get("ownership"),
+        lease_objects=payload.get("lease_objects"),
+        modeset_count=payload.get("ownership_lifecycle", {}).get("modeset_count"),
+    )
+    _emit_display_boundary_events(
+        events, plan, payload, manifest=manifest, refresh_hz=refresh_hz
+    )
+    events.emit(
+        "DISPLAY_RELEASED",
+        source_monotonic_ns=payload.get("last_page_flip_callback_monotonic_ns") or None,
+        restored=payload.get("restored"),
+        ownership_lifecycle=payload.get("ownership_lifecycle"),
+    )
+    session.write_display_result(payload)
 
 
 def _write_demo_metadata(
@@ -569,6 +610,7 @@ def _write_demo_metadata(
         atomic_write_json(manifest_path, manifest)
 
 
+@session_signals()
 def run_natural_image_demo(
     config: Config,
     *,
@@ -620,6 +662,7 @@ def run_natural_image_demo(
     audio_request_indices: list[int] = []
     audio_summary: dict[str, Any] = {}
     display_payload: dict[str, Any] | None = None
+    display_recorded = False
     camera_commands: tuple[str, ...] = ()
     camera_preview_metadata: dict[str, object] = {"requested": camera_preview, "enabled": False}
     preview_environment: CameraPreviewEnvironment | None = None
@@ -937,42 +980,45 @@ def run_natural_image_demo(
                 raise NaturalImageDemoError("audio schedule did not finish after KMS presentation")
             if audio_errors:
                 raise NaturalImageDemoError(f"audio coexistence failed: {audio_errors[0]}")
-        first_callback = display_payload.get("first_page_flip_callback_monotonic_ns")
-        events.emit(
-            "DISPLAY_ACQUIRED",
-            source_monotonic_ns=int(first_callback) if first_callback else None,
-            connector=display_payload.get("connector"),
-            ownership=display_payload.get("ownership"),
-            lease_objects=display_payload.get("lease_objects"),
-            modeset_count=display_payload.get("ownership_lifecycle", {}).get("modeset_count"),
-        )
-        _emit_display_boundary_events(
+        # The stimulus is over, so a late Ctrl-C must not cut off saving its trace.
+        defer_session_signals()
+        display_recorded = True
+        _record_display_payload(
             events,
+            session,
             plan,
             display_payload,
             manifest=manifest,
             refresh_hz=config.display.refresh_hz,
         )
-        events.emit(
-            "DISPLAY_RELEASED",
-            source_monotonic_ns=display_payload.get("last_page_flip_callback_monotonic_ns") or None,
-            restored=display_payload.get("restored"),
-            ownership_lifecycle=display_payload.get("ownership_lifecycle"),
-        )
-        session.write_display_result(display_payload)
         if camera_failures:
             raise NaturalImageDemoError("required camera failed during demo: " + "; ".join(camera_failures))
         status = "COMPLETE"
-    except KeyboardInterrupt:
+    except KeyboardInterrupt as exc:
         interrupted = True
         status = "INTERRUPTED"
         error = "operator interrupted session"
-        events.emit("SESSION_INTERRUPTED", reason="SIGINT")
+        events.emit("SESSION_INTERRUPTED", reason=getattr(exc, "signal_name", "SIGINT"))
+        display_payload = display_payload or getattr(exc, "display_payload", None)
     except Exception as exc:  # noqa: BLE001 — preserve artifacts on demo failure
         status = "FAILED"
         error = str(exc)
         events.emit("SESSION_FAILURE", error=error)
+        display_payload = display_payload or getattr(exc, "display_payload", None)
     finally:
+        defer_session_signals()
+        if display_payload is not None and not display_recorded:
+            try:
+                _record_display_payload(
+                    events,
+                    session,
+                    plan,
+                    display_payload,
+                    manifest=manifest,
+                    refresh_hz=config.display.refresh_hz,
+                )
+            except Exception as exc:  # noqa: BLE001 — continue finalization
+                degraded.append(f"partial display trace: {exc}")
         if audio is not None and audio_settings is not None:
             audio_stop.set()
             if audio_thread is not None:

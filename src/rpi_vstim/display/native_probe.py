@@ -8,10 +8,11 @@ import signal
 import struct
 import subprocess
 from collections.abc import Iterable
+from contextlib import suppress
 from pathlib import Path
-from queue import Full, Queue
+from queue import Empty, Full, Queue
 from threading import Event, Thread
-from typing import Any
+from typing import Any, BinaryIO
 
 from rpi_vstim.core.config import DisplayConfig
 
@@ -25,10 +26,21 @@ _STREAM_FRAME_HEADER = struct.Struct("<QQBQ7x")
 # 32 packed frames cover bounded image preparation latency at 60 Hz without
 # retaining an unbounded experiment session in memory.
 _STREAM_QUEUE_CAPACITY = 32
+# After its input ends, the native process restores the display, prints its flip
+# trace and releases the lease. Only a process that misses the deadline is signalled.
+_STREAM_STOP_STEPS = ((None, 10.0), (signal.SIGINT, 5.0), (signal.SIGKILL, 2.0))
 
 
 class NativeKmsError(RuntimeError):
-    """Raised when the native probe cannot complete safely."""
+    """Raised when the native probe cannot complete safely.
+
+    `display_payload` holds the flip trace of the frames shown before the failure,
+    when the native process could still report one.
+    """
+
+    def __init__(self, message: str, *, display_payload: dict[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.display_payload = display_payload
 
 
 class NativeKmsOwnershipError(NativeKmsError):
@@ -143,6 +155,33 @@ def run_native_probe(
     return payload
 
 
+def _stop_native_stream(process: subprocess.Popen[bytes]) -> None:
+    for signum, timeout_s in _STREAM_STOP_STEPS:
+        if signum is not None:
+            process.send_signal(signum)
+        try:
+            process.wait(timeout=timeout_s)
+            return
+        except subprocess.TimeoutExpired:
+            continue
+
+
+def _partial_payload(
+    stdout: bytes, *, producer_frame_count: int, stopped_early: bool = False
+) -> dict[str, Any] | None:
+    """Return the trace a failed or stopped stream still reported, if any."""
+    try:
+        payload = json.loads(stdout)
+    except ValueError:
+        return None
+    if not isinstance(payload, dict) or not payload.get("completed_frame_count"):
+        return None
+    # The native process sees an early end of input as a normal end.
+    payload["aborted"] = stopped_early or bool(payload.get("aborted"))
+    payload["producer_frame_count"] = producer_frame_count
+    return payload
+
+
 def run_native_sequence(
     config: DisplayConfig,
     frames: Iterable[DisplaySequenceFrame],
@@ -154,7 +193,11 @@ def run_native_sequence(
     patch_off: int = 0,
     lease: bool = False,
 ) -> dict[str, Any]:
-    """Run one continuous leased KMS session for a bounded frame stream."""
+    """Run one continuous leased KMS session for a bounded frame stream.
+
+    If the stream stops early, the raised exception carries the flip trace of the
+    frames already shown as `display_payload`. This includes KeyboardInterrupt.
+    """
     if patch_size <= 0 or not 0 <= patch_on <= 255 or not 0 <= patch_off <= 255:
         raise ValueError("invalid photodiode configuration")
     bytes_per_pixel = {"RGB565": 2, "XRGB8888": 4}.get(config.pixel_format)
@@ -196,12 +239,16 @@ def run_native_sequence(
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=False,
+        # Keep a terminal Ctrl-C away from the display process. This function ends
+        # the stream on a frame boundary instead, which preserves the flip trace.
+        process_group=0,
         **({"env": _lease_environment()} if lease else {}),
     )
     frame_queue: Queue[DisplaySequenceFrame | None] = Queue(maxsize=_STREAM_QUEUE_CAPACITY)
     stop_producer = Event()
     producer_error: list[BaseException] = []
     writer_error: list[BaseException] = []
+    output = {"stdout": b"", "stderr": b""}
     frame_count = 0
     producer_sequence = 0
 
@@ -231,7 +278,7 @@ def run_native_sequence(
         assert process.stdin is not None
         try:
             process.stdin.write(_STREAM_HEADER.pack(_STREAM_MAGIC, _STREAM_VERSION, frame_bytes))
-            while True:
+            while not stop_producer.is_set():
                 frame = frame_queue.get()
                 if frame is None:
                     if producer_error:
@@ -263,54 +310,73 @@ def run_native_sequence(
         except BaseException as exc:  # noqa: BLE001 — fail-safe native cleanup
             writer_error.append(exc)
             stop_producer.set()
-            if process.poll() is None:
-                process.kill()
         finally:
-            process.stdin.close()
+            # Every exit here is on a frame boundary, or the native process is gone.
+            with suppress(OSError):
+                process.stdin.close()
 
-    producer = Thread(target=produce_frames, name="rpi-vstim-kms-stream-producer")
-    writer = Thread(target=write_frames, name="rpi-vstim-kms-stream-writer")
-    try:
-        producer.start()
-        writer.start()
-        writer.join()
-    except BaseException:
-        # Ctrl-C/SIGTERM must not leave the native KMS owner or its producer
-        # threads behind.  The native process also restores the original CRTC
-        # during its normal signal-aware cleanup when it can do so.
-        stop_producer.set()
-        if process.poll() is None:
-            process.send_signal(signal.SIGINT)
-        try:
-            process.stdin.close()
-        except (OSError, ValueError):
-            pass
-        producer.join(timeout=2.0)
-        writer.join(timeout=2.0)
-        try:
-            process.wait(timeout=2.0)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait(timeout=2.0)
-        raise
-    stop_producer.set()
-    producer.join()
+    def read_output(name: str, pipe: BinaryIO) -> None:
+        output[name] = pipe.read()
+
     assert process.stdout is not None
     assert process.stderr is not None
-    stdout = process.stdout.read()
-    stderr = process.stderr.read()
-    process.wait()
+    # A trace is larger than a pipe buffer, so something must always be reading it.
+    readers = (
+        Thread(target=read_output, args=("stdout", process.stdout), daemon=True),
+        Thread(target=read_output, args=("stderr", process.stderr), daemon=True),
+    )
+    producer = Thread(target=produce_frames, name="rpi-vstim-kms-stream-producer", daemon=True)
+    writer = Thread(target=write_frames, name="rpi-vstim-kms-stream-writer", daemon=True)
+    try:
+        for thread in (*readers, producer, writer):
+            thread.start()
+        writer.join()
+        stop_producer.set()
+        producer.join()
+        if writer_error:
+            _stop_native_stream(process)
+        for reader in readers:
+            reader.join()
+        process.wait()
+    except BaseException as exc:
+        stopped_early = writer.ident is None or writer.is_alive() or bool(writer_error)
+        stop_producer.set()
+        if writer.ident is None:
+            process.stdin.close()
+        # Discard queued frames and wake a writer that is waiting for the next one.
+        with suppress(Empty):
+            while True:
+                frame_queue.get_nowait()
+        with suppress(Full):
+            frame_queue.put_nowait(None)
+        _stop_native_stream(process)
+        for thread in (*readers, producer, writer):
+            if thread.ident is not None:
+                thread.join(timeout=2.0)
+        exc.display_payload = _partial_payload(  # type: ignore[attr-defined]
+            output["stdout"], producer_frame_count=frame_count, stopped_early=stopped_early
+        )
+        raise
+    stdout, stderr = output["stdout"], output["stderr"]
     if writer_error:
         detail = stderr.decode(errors="replace").strip()
         message = f"native KMS sequence input failed: {writer_error[0]}"
-        raise NativeKmsError(f"{message}: {detail}" if detail else message)
+        raise NativeKmsError(
+            f"{message}: {detail}" if detail else message,
+            display_payload=_partial_payload(
+                stdout, producer_frame_count=frame_count, stopped_early=True
+            ),
+        )
     if process.returncode != 0:
         detail = (stderr or stdout).decode(errors="replace").strip()
         message = f"native KMS sequence failed ({process.returncode}): {detail}"
         lowered = detail.lower()
         if "modesetting authority" in lowered or "drm master" in lowered:
             raise NativeKmsOwnershipError(message)
-        raise NativeKmsError(message)
+        raise NativeKmsError(
+            message,
+            display_payload=_partial_payload(stdout, producer_frame_count=frame_count),
+        )
     try:
         payload = json.loads(stdout.decode())
     except json.JSONDecodeError as exc:
@@ -318,7 +384,10 @@ def run_native_sequence(
     if not isinstance(payload, dict):
         raise NativeKmsError("native KMS sequence returned a non-object result")
     if int(payload.get("completed_frame_count", -1)) != frame_count:
-        raise NativeKmsError("native KMS sequence completed a different frame count")
+        raise NativeKmsError(
+            "native KMS sequence completed a different frame count",
+            display_payload=_partial_payload(stdout, producer_frame_count=frame_count),
+        )
     payload["producer_frame_count"] = frame_count
     return payload
 

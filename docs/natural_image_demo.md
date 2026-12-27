@@ -68,9 +68,16 @@ fallback marker if only a planned timestamp can be derived. Camera lifecycle
 records do not claim per-frame timing; detailed recording status belongs in
 `camera_manifest.json`.
 
-Ctrl-C stops the KMS sequence, restores the stimulus display, releases both
-lick callbacks, reaps both camera processes, flushes the bounded event writer,
-and finalizes the session. A clean second run should be possible immediately.
+Ctrl-C, `kill`, or a dropped SSH connection stops the KMS sequence, restores the
+stimulus display, releases both lick callbacks, reaps both camera processes,
+flushes the bounded event writer, and finalizes the session as `INTERRUPTED`. A
+clean second run should be possible immediately. Run under `nohup` or `tmux` if
+the session should continue after SSH disconnects.
+
+An interrupted session keeps the onsets of everything already shown. An image cut
+off partway has an `IMAGE_ONSET` and a `STIMULUS_TRUNCATED` event but no
+`IMAGE_OFFSET`, and its `display_results.jsonl` record has `aborted: true`. Repeated
+Ctrl-C is ignored while the session is being saved.
 
 The runner now accepts direct SSD session output. Optical photodiode timing and
 the broader production-session protocol remain separate validation gates.
