@@ -261,14 +261,46 @@ rig. No reward, vacuum, or airpuff output is activated by the examples. See
 |---|---|
 | Natural images | Real Pi 5 demo runner and integrated validation are available |
 | Audio pilot | Persistent USB playback, audio-only pilot, and opt-in same-session natural-image/audio coexistence are implemented; the coexistence path passed a ~2-minute Pi 5 run |
-| Drifting gratings | Seeded planner and root-level compatibility wrapper exist; not validated through the current Pi KMS runner |
-| Retinotopy | Seeded sweep planner and root-level compatibility wrapper exist; geometry/rendering and current Pi KMS validation remain pending |
+| Drifting gratings | Unified frame rendering, validated cache, preview, seeded plan, and standard session path implemented; software tested; Pi physical validation pending |
+| Retinotopy | Unified moving-bar rendering, validated cache, direction previews, analysis frame plan, and standard session path implemented; software tested; Pi physical validation pending |
 
 Start with [writing a protocol](docs/writing_protocols.md). The intended split
 is reusable session/hardware services beneath protocol-specific planning and
 trial logic. NeuroKairos is external: VStim does not start or stop its sender,
 and never acquires GPIO9. IRIG can support offline timing alignment when it is
 physically recorded by the relevant camera or acquisition system.
+
+Protocol references: [drifting gratings](docs/drifting_gratings.md) and
+[retinotopy](docs/retinotopy.md). The exact frozen migration basis is recorded
+in [the migration audit](docs/visual_mapping_migration_audit.md). The root
+`run_drifting_gratings.py` and `run_retinotopy.py` remain compatibility
+wrappers; use `rpi-vstim drifting-gratings` and `rpi-vstim retinotopy` for the
+supported interface.
+
+### Visual-mapping simulation
+
+The small fake-display profile supports previews, cache checks, and a session
+run without Pi display, camera, GPIO, audio, or production storage:
+
+```bash
+rpi-vstim drifting-gratings preview \
+  --config config/rigs/visual_mapping_simulation.toml \
+  --protocol-config config/protocols/drifting_gratings.smoke.toml \
+  --output /tmp/drifting-gratings.png
+
+rpi-vstim drifting-gratings build-cache \
+  --config config/rigs/visual_mapping_simulation.toml \
+  --protocol-config config/protocols/drifting_gratings.smoke.toml
+
+rpi-vstim drifting-gratings run --simulate \
+  --config config/rigs/visual_mapping_simulation.toml \
+  --protocol-config config/protocols/drifting_gratings.smoke.toml \
+  --output-root /tmp/rpi-vstim-sim
+```
+
+Retinotopy uses the same `preview`, `build-cache`, and `run` progression. A run
+requires a prebuilt cache matching the selected rig and protocol configuration.
+Fake-display completion is software testing, not Pi physical validation.
 
 ## Building additional protocols or task repositories
 
