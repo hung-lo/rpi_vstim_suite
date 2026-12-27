@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `spout-training run` and `reward-conditioning run` accept `--operator-control`, so the
+  monitor can prepare, start, stop, and abort them without a terminal. Manual bait, test drops,
+  test suction, and the start of training or of the first baseline are control commands, with the
+  same water limits as the keys. The two commands `begin_task` and `test_suction` are new, and the
+  monitor does not know them yet. Tested in simulation and with stand-ins for the valves
+  and display, not on a Pi. See `docs/operator_control_protocol_adapter.md`.
+- Added entries for both protocols for the monitor's protocol list (`config/monitor`).
 - Every session now checks when it starts and ends whether its UTC times still match the
   system clock, which also times the IRIG signal, and whether the clock was synchronized
   and the IRIG sender was running. See `clock_status.json` and `docs/timing.md`.

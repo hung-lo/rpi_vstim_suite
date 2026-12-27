@@ -24,5 +24,16 @@ non-fatal unless the caller marks telemetry as required. `rpi-vstim telemetry
 demo` and `rpi-vstim telemetry benchmark` exercise only a loopback receiver.
 
 Spout training and reward conditioning publish through it when `telemetry.enabled` is
-set: one packet per drop or trial, and one at the end. The simulated and virtual runtimes
+set: one packet per drop or trial, and one at the end. With `--operator-control
+--telemetry-port`, they also send a `state` packet every 0.5 s from preparation to the end,
+bait and baselines included:
+
+- It has no `trial_id`, so it is never a drop or trial. Those keep their own packets.
+- `lifecycle` is the phase while the session runs (`SETUP`, `BAIT`, `START_DELAY`, `SETTLE`,
+  `TRAINING`; `PRE`, `TASK`, `POST`), and the state of the control interface otherwise.
+- `protocol_state` holds the bait count and water totals. It is missing before the start.
+- `protocol_state.status` is only set at the end: `COMPLETE`, `INTERRUPTED`, or `FAILED`.
+- All packets of one launch share one `sequence_number`.
+
+The simulated and virtual runtimes
 inject null/in-memory publishers. Validation against the separate monitor is still open.

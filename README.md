@@ -324,8 +324,8 @@ instead of creating parallel timing-critical implementations.
 
 An eventual monitor integration should use a shared operator-control contract;
 it does not require every task to be merged into this repository. See
-[contribution guidance](CONTRIBUTING.md). Natural-image runs already support
-[operator control](docs/operator_control_protocol_adapter.md).
+[contribution guidance](CONTRIBUTING.md). Natural images, spout training, and reward
+conditioning already support [operator control](docs/operator_control_protocol_adapter.md).
 
 ## Licensing
 
