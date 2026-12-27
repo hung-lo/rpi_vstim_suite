@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from .capabilities import normalize_capabilities
+from .capabilities import TASK_ACTIONS, normalize_capabilities
 from .lifecycle import ExperimentLifecycle, ExperimentState
 from .state_file import ControlStateFile
 
@@ -36,7 +36,7 @@ class ExperimentControl:
         run: Callable[[ExperimentControl], Any],
         capabilities: Mapping[str, bool] | None = None,
         planned_duration_s: float | None = None,
-        semantic_actions: Mapping[str, Callable[[str, str], Any]] | None = None,
+        semantic_actions: Mapping[str, Callable[[str | None, str], Any]] | None = None,
         control_state_file: Path | None = None,
     ) -> None:
         if not session_id or not protocol:
@@ -74,6 +74,7 @@ class ExperimentControl:
         self._hardware: dict[str, Any] = {}
         self._integrity: dict[str, Any] = {}
         self._protocol_state: dict[str, Any] = {}
+        self._protocol_state_source: Callable[[], Mapping[str, Any]] = dict
         self.prepared_monotonic_ns = time.monotonic_ns()
         self.prepared_utc = _utc_now()
         self.ready_monotonic_ns: int | None = None
@@ -83,6 +84,11 @@ class ExperimentControl:
         self._terminal_utc: str | None = None
         self._record("CONTROL_PREPARING", source="engine")
         self._persist_state(ExperimentState.PREPARING)
+
+    @property
+    def lock(self) -> threading.RLock:
+        """Held while a command is carried out, and while its action is called."""
+        return self._lock
 
     @property
     def state(self) -> ExperimentState:
@@ -136,6 +142,32 @@ class ExperimentControl:
                 self._integrity.update(integrity)
             if protocol_state is not None:
                 self._protocol_state.update(protocol_state)
+
+    def bind_protocol_state(self, source: Callable[[], Mapping[str, Any]]) -> None:
+        """Ask `source` for the protocol's own state whenever a status is requested.
+
+        Unlike `update_snapshot`, this never makes the session wait for a control client.
+        """
+        with self._lock:
+            self._protocol_state_source = source
+
+    def bind_semantic_actions(
+        self, actions: Mapping[str, Callable[[str | None, str], Any]]
+    ) -> None:
+        with self._lock:
+            self._semantic_actions.update(actions)
+
+    def set_capabilities(self, **values: bool) -> None:
+        """Advertise or withdraw actions as the protocol can or cannot carry them out."""
+        with self._lock:
+            self.capabilities = normalize_capabilities({**self.capabilities, **values})
+
+    def set_remaining(self, seconds: float) -> None:
+        """Base the ETA on what is left from now on, once that is known."""
+        with self._lock:
+            if self._started_monotonic_ns is not None:
+                elapsed = (time.monotonic_ns() - self._started_monotonic_ns) / 1e9
+                self.planned_duration_s = elapsed + seconds
 
     def fail_preparation(self, error: str) -> None:
         with self._lock:
@@ -289,6 +321,8 @@ class ExperimentControl:
             }
             for name in ("bait_left", "bait_right", "bait_center"):
                 capabilities[name] = capabilities.get(name, False) and state in {"READY", "RUNNING"}
+            for name in capabilities.keys() & set(TASK_ACTIONS):
+                capabilities[name] = capabilities[name] and state == "RUNNING"
             return {
                 "control_schema_version": CONTROL_SCHEMA_VERSION,
                 "control_instance_id": self.control_instance_id,
@@ -301,7 +335,7 @@ class ExperimentControl:
                 "session": session,
                 "hardware": self._hardware.copy(),
                 "integrity": self._integrity.copy(),
-                "protocol_state": self._protocol_state.copy(),
+                "protocol_state": {**self._protocol_state, **self._protocol_state_source()},
                 "capabilities": capabilities,
                 "error": self._error,
             }
@@ -433,8 +467,8 @@ class ExperimentControl:
             except Exception:
                 self._abort_metadata = None
                 raise
-            if state == ExperimentState.RUNNING:
-                self._abort.set()
+            # Also before the start, so that a slow preparation can end early.
+            self._abort.set()
             self._record("OPERATOR_COMMAND", command="abort", request_id=request_id,
                          request_monotonic_ns=now_ns, request_utc=now_utc,
                          request_utc_ns=now_utc_ns, result="accepted")
@@ -449,20 +483,37 @@ class ExperimentControl:
                 return self._error_response(
                     request_id, "invalid_state", "deliver_bait is allowed only from READY or RUNNING"
                 )
-            try:
-                action(channel, request_id)
-            except Exception as exc:  # noqa: BLE001 - report and preserve the task process.
-                self._record("OPERATOR_ACTION", command="deliver_bait", action="bait",
-                             channel=channel, request_id=request_id, result="failed",
-                             error=str(exc), request_monotonic_ns=now_ns, request_utc=now_utc,
-                             request_utc_ns=now_utc_ns)
-                return self._error_response(request_id, "action_failed", str(exc))
-            self._record("OPERATOR_ACTION", command="deliver_bait", action="bait",
-                         channel=channel, request_id=request_id, result="accepted",
-                         request_monotonic_ns=now_ns, request_utc=now_utc,
-                         request_utc_ns=now_utc_ns)
-            return self._success_response(request_id)
-        return self._error_response(request_id, "unknown_command", f"unknown command: {command}")
+        elif command in TASK_ACTIONS:
+            channel = None
+            action = self._semantic_actions.get(command)
+            if not self.capabilities.get(command, False) or action is None:
+                return self._error_response(
+                    request_id, "unsupported_action", f"{command} is not available now"
+                )
+            if state != ExperimentState.RUNNING:
+                return self._error_response(
+                    request_id, "invalid_state", f"{command} is allowed only from RUNNING"
+                )
+        else:
+            return self._error_response(
+                request_id, "unknown_command", f"unknown command: {command}"
+            )
+        details = {
+            "command": command,
+            "action": "bait" if command == "deliver_bait" else command,
+            **({} if channel is None else {"channel": channel}),
+            "request_id": request_id,
+            "request_monotonic_ns": now_ns,
+            "request_utc": now_utc,
+            "request_utc_ns": now_utc_ns,
+        }
+        try:
+            action(channel, request_id)
+        except Exception as exc:  # noqa: BLE001 - report and preserve the task process.
+            self._record("OPERATOR_ACTION", **details, result="failed", error=str(exc))
+            return self._error_response(request_id, "action_failed", str(exc))
+        self._record("OPERATOR_ACTION", **details, result="accepted")
+        return self._success_response(request_id)
 
     def _run_worker(self) -> None:
         try:

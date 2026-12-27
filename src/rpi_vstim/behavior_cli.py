@@ -13,9 +13,39 @@ from pathlib import Path
 from typing import Any
 
 from .core.config import Config, ConfigError, load_config
+from .operator_session import (
+    add_operator_options,
+    load_operator_session_metadata,
+    refuse_operator_options,
+    run_operator_session,
+)
+from .telemetry.payloads import TelemetryMessage
 
 RIG_PROFILE = Path(__file__).resolve().parents[2] / "config/rigs/pi5_reward.example.toml"
 COMMANDS = ("spout-training", "reward-conditioning")
+# The settings a supervisor may record for a launch: the option's name, and where it is stored.
+_SUPERVISOR_PARAMETERS = {
+    "spout-training": {
+        "seed": "seed",
+        "max_rewards": "max_rewards",
+        "interval_min_sec": "interval_min_s",
+        "interval_max_sec": "interval_max_s",
+        "criterion_window": "criterion_window",
+        "bait_drops": "bait_drops",
+        "settle_sec": "settle_s",
+        "manual_start_delay_sec": "start_delay_s",
+        "max_bait_water_ul": "max_bait_water_ul",
+    },
+    "reward-conditioning": {
+        "seed": "seed",
+        "iti_min_sec": "iti_min_s",
+        "iti_max_sec": "iti_max_s",
+        "pre_background_min": "pre_background_min",
+        "post_background_min": "post_background_min",
+        "trials": "trial_limit",
+    },
+}
+_FINAL_STATUS = {"COMPLETE": "COMPLETE", "ABORTED": "INTERRUPTED", "ERROR": "FAILED"}
 _COHORT_HELP = "folder with the mouse files; default: vstim_reward_assignments beside the sessions"
 
 
@@ -109,6 +139,7 @@ def _add_run_options(command: argparse.ArgumentParser) -> None:
     )
     command.add_argument("--cameras", action="store_true", help="record both configured cameras")
     command.add_argument("--native-binary", type=Path)
+    add_operator_options(command)
     command.add_argument("--json", action="store_true", dest="as_json")
 
 
@@ -125,12 +156,16 @@ def _run_config(args: argparse.Namespace) -> Config:
     return config
 
 
+def _session_id(args: argparse.Namespace) -> str:
+    started = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    return args.session_id or f"{args.mouse_id}_{args.command}_{started}"
+
+
 def _run_options(args: argparse.Namespace, **values: Any):
     from .protocols.behavior import RunOptions
 
-    started = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     return RunOptions(
-        session_id=args.session_id or f"{args.mouse_id}_{args.command}_{started}",
+        session_id=_session_id(args),
         seed=random.SystemRandom().getrandbits(32) if args.seed is None else args.seed,
         simulate=args.simulate,
         simulate_gpio=args.simulate_gpio,
@@ -141,10 +176,10 @@ def _run_options(args: argparse.Namespace, **values: Any):
     )
 
 
-def _spout_training(args: argparse.Namespace) -> int:
+def _prepare_spout_training(args: argparse.Namespace, **supervisor: Any):
     from .protocols.behavior import settings_from_config
     from .protocols.spout_training import SpoutTrainingSettings
-    from .protocols.spout_training.runner import run_spout_training
+    from .protocols.spout_training.runner import prepare_spout_training
 
     config = _run_config(args)
     if args.max_bait_water_ul is not None:
@@ -154,7 +189,7 @@ def _spout_training(args: argparse.Namespace) -> int:
                 config.operator_controls, max_manual_bait_water_ul=args.max_bait_water_ul
             ),
         )
-    options = _run_options(args)
+    options = _run_options(args, **supervisor)
     names = (
         "max_rewards", "interval_min_s", "interval_max_s", "criterion_window",
         "criterion_fraction", "bait_mode", "bait_drops", "settle_s", "start_delay_s",
@@ -168,7 +203,7 @@ def _spout_training(args: argparse.Namespace) -> int:
         seed=options.seed,
         **{name: getattr(args, name) for name in names},
     )
-    return _finish(args, run_spout_training(config, settings, options))
+    return prepare_spout_training(config, settings, options)
 
 
 def _cohort_root(args: argparse.Namespace) -> Path:
@@ -177,12 +212,15 @@ def _cohort_root(args: argparse.Namespace) -> Path:
     return args.cohort_dir or root.parent / "vstim_reward_assignments"
 
 
-def _reward_conditioning(args: argparse.Namespace) -> int:
+def _prepare_reward_conditioning(args: argparse.Namespace, **supervisor: Any):
     from .protocols.behavior import settings_from_config
-    from .protocols.reward_conditioning.runner import ConditioningSettings, run_reward_conditioning
+    from .protocols.reward_conditioning.runner import (
+        ConditioningSettings,
+        prepare_reward_conditioning,
+    )
 
     config = _run_config(args)
-    options = _run_options(args, use_ttl=args.ttl)
+    options = _run_options(args, use_ttl=args.ttl, **supervisor)
     names = (
         "phase", "session_notes", "iti_min_s", "iti_max_s", "start_immediately",
         "trial_limit", "simulate_licks",
@@ -200,8 +238,86 @@ def _reward_conditioning(args: argparse.Namespace) -> int:
         post_gray_s=None if args.post_background_min is None else args.post_background_min * 60,
         **{name: getattr(args, name) for name in names},
     )
-    return _finish(
-        args, run_reward_conditioning(config, settings, options, cohort_root=_cohort_root(args))
+    return prepare_reward_conditioning(config, settings, options, cohort_root=_cohort_root(args))
+
+
+_PREPARE = {
+    "spout-training": _prepare_spout_training,
+    "reward-conditioning": _prepare_reward_conditioning,
+}
+
+
+# Sessions started by a supervisor
+
+
+def _status_message(status: dict[str, Any]) -> TelemetryMessage:
+    """A water session's state between drops and trials, which have packets of their own.
+
+    It has the form of the session's other packets: the lifecycle names the phase, and only
+    the last packets carry a status.
+    """
+    state, values = status["state"], dict(status["protocol_state"])
+    version, phase = values.pop("protocol_version", None), values.get("phase")
+    if state in _FINAL_STATUS:
+        values["status"] = _FINAL_STATUS[state]
+    return TelemetryMessage(
+        "lifecycle",
+        status["session_id"],
+        status["protocol"],
+        phase if state == "RUNNING" and phase else state,
+        protocol_version=version,
+        session=status["session"],
+        # Before the start there is no session yet that could be in one of its phases.
+        protocol_state=None if state in {"PREPARING", "READY"} else values,
+        capabilities=status["capabilities"],
+        elapsed_s=status["elapsed_s"],
+        eta_s=status["eta_s"],
+        control_schema_version=status["control_schema_version"],
+    )
+
+
+def _parameters_match(args: argparse.Namespace, parameters: dict, overrides: dict) -> bool:
+    known = _SUPERVISOR_PARAMETERS[args.command]
+    return not set(parameters) - set(known) and all(
+        type(value) in (int, float) and value == getattr(args, known[name])
+        for name, value in (*parameters.items(), *overrides.items())
+    )
+
+
+def _run_for_supervisor(args: argparse.Namespace) -> int:
+    args.session_id = _session_id(args)
+    prepared = None
+
+    def prepare(control, telemetry) -> dict[str, Any]:
+        nonlocal prepared
+        metadata = load_operator_session_metadata(
+            args.operator_session_metadata,
+            session_id=args.session_id,
+            mouse_id=args.mouse_id,
+            protocol=args.command,
+            parameters_match=lambda *values: _parameters_match(args, *values),
+        )
+        prepared = _PREPARE[args.command](
+            args, control=control, telemetry=telemetry, operator_metadata=metadata
+        )
+        prepared.preflight()
+        output_root = prepared.session.config.paths.output_root
+        return {"duration_s": None, "output_location": str(output_root / args.session_id)}
+
+    def run(_control):
+        result = prepared.run()
+        _warn_about_quality(result)
+        return result
+
+    return run_operator_session(
+        session_id=args.session_id,
+        protocol=args.command,
+        prepare=prepare,
+        run=run,
+        socket_path=args.control_socket,
+        state_file_path=args.control_state_file,
+        telemetry_port=args.telemetry_port,
+        status_message=_status_message,
     )
 
 
@@ -247,20 +363,27 @@ def _finish(args: argparse.Namespace, result: Any) -> int:
         print(f"{result.status}: {result.session_root}")
         if result.error:
             print(result.error, file=sys.stderr)
-    if result.ok and not result.report.get("qc_pass"):
-        print("the session finished, but its quality checks failed; see *_session_qc.json",
-              file=sys.stderr)
+    if _warn_about_quality(result):
         return 1
     return 0 if result.ok else 1
 
 
+def _warn_about_quality(result: Any) -> bool:
+    failed = result.ok and not result.report.get("qc_pass")
+    if failed:
+        print("the session finished, but its quality checks failed; see *_session_qc.json",
+              file=sys.stderr)
+    return failed
+
+
 def behavior_command(args: argparse.Namespace) -> int:
     try:
-        if args.command == "spout-training":
-            return _spout_training(args)
         if args.behavior_action == "inspect":
             return _inspect_cohort(args)
-        return _reward_conditioning(args)
+        if args.operator_control:
+            return _run_for_supervisor(args)
+        refuse_operator_options(args)
+        return _finish(args, _PREPARE[args.command](args).run())
     except (OSError, TypeError, ValueError, RuntimeError, ImportError) as exc:
         print(f"{args.command} failed: {exc}", file=sys.stderr)
         return 2

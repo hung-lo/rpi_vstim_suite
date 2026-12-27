@@ -14,6 +14,7 @@ from PIL import Image
 from rpi_vstim import cli
 from rpi_vstim.core.config import Config
 from rpi_vstim.display.renderer import ProductionFrameRenderer
+from rpi_vstim.operator_session import run_operator_session
 
 
 def _send(path, value):
@@ -225,10 +226,10 @@ def test_stop_signal_aborts_the_operator_session_and_waits_for_it(
     starter = threading.Thread(target=start)
     starter.start()
     # Signals only reach the main thread, so the session has to run from it here.
-    exit_code = cli._run_operator_session(
+    exit_code = run_operator_session(
         session_id="signal",
         protocol="natural-images",
-        prepare=lambda: {"duration_s": 1.0},
+        prepare=lambda _control, _telemetry: {"duration_s": 1.0},
         run=run,
         socket_path=socket_path,
         state_file_path=state_path,

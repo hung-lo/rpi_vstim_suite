@@ -1,0 +1,73 @@
+{
+  "protocol_id": "spout_training",
+  "display_name": "Spout Training",
+  "description": "Teaches a mouse to lick for water: one drop every 8 to 12 s, until it finds 80% of the last 20 drops.",
+  "adapter_type": "unix_json_v1",
+  "engine_protocol_id": "spout-training",
+  "executable": ["rpi-vstim"],
+  "working_directory": "/home/pi/rpi_vstim_suite",
+  "control_state_flag": "--control-state-file",
+  "control_state_artifact_type": "rpi_vstim.operator_control_state",
+  "session_metadata_flag": "--operator-session-metadata",
+  "runtime_fields": [
+    {
+      "name": "subject_id",
+      "display_name": "Subject / Mouse ID",
+      "required": true,
+      "type": "subject_id",
+      "cli_flag": "--mouse-id"
+    }
+  ],
+  "parameters": [
+    {
+      "name": "max_rewards",
+      "display_name": "Most training drops",
+      "type": "integer",
+      "default": 60,
+      "minimum": 1,
+      "maximum": 60,
+      "units": "drops",
+      "description": "Training ends after this many drops, or earlier when the mouse has learned.",
+      "cli_flag": "--max-rewards"
+    },
+    {
+      "name": "bait_drops",
+      "display_name": "Automatic bait drops",
+      "type": "integer",
+      "default": 2,
+      "minimum": 1,
+      "maximum": 5,
+      "units": "drops",
+      "description": "Drops given before training starts. They count as water, but not for the criterion.",
+      "cli_flag": "--bait-drops"
+    }
+  ],
+  "presets": [
+    {
+      "preset_id": "simulation",
+      "display_name": "Simulation",
+      "description": "Neither screen nor valves; a synthetic mouse licks from the third drop on.",
+      "config_path": "/home/pi/rpi_vstim_suite/config/rigs/pi5_reward.example.toml",
+      "required_files": ["/home/pi/rpi_vstim_suite/config/rigs/pi5_reward.example.toml"],
+      "arguments": [
+        "spout-training", "run", "--config",
+        "/home/pi/rpi_vstim_suite/config/rigs/pi5_reward.example.toml",
+        "--simulate", "--simulate-licks", "--bait-mode", "auto", "--settle-sec", "5",
+        "--operator-control", "--output-root", "/var/lib/rpi-rig-monitor/simulations"
+      ],
+      "parameter_defaults": {"max_rewards": 5}
+    },
+    {
+      "preset_id": "water",
+      "display_name": "Real water",
+      "description": "Opens the reward valve. Automatic bait, then training. Needs the calibrated profile of this rig.",
+      "config_path": "/home/pi/rpi_vstim_suite/config/rigs/rig-01_local.toml",
+      "required_files": ["/home/pi/rpi_vstim_suite/config/rigs/rig-01_local.toml"],
+      "arguments": [
+        "spout-training", "run", "--config",
+        "/home/pi/rpi_vstim_suite/config/rigs/rig-01_local.toml",
+        "--experimental", "--bait-mode", "auto", "--operator-control"
+      ]
+    }
+  ]
+}

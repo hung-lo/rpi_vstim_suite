@@ -1,12 +1,32 @@
 import shlex
 import signal
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from behavior_rig import FAKE_LGPIO
+from behavior_rig import FAKE_LGPIO, rig
+from operator_client import OperatorClient
+from PIL import Image
 
 FAKE_KMS_STREAM = Path(__file__).parents[1] / "fixtures" / "fake_kms_stream.py"
+FAST_SPOUT = {
+    "max_rewards": 3,
+    "interval_min_s": 0.6,
+    "interval_max_s": 0.6,
+    "suction_delay_s": 0.3,
+    "start_delay_s": 0.1,
+    "bait_mode": "none",
+}
+FAST_CONDITIONING = {
+    "iti_min_s": 0.4,
+    "iti_max_s": 0.4,
+    "image_s": 0.2,
+    "reward_delay_s": 0.1,
+    "suction_delay_s": 0.3,
+    "pre_gray_s": 0.2,
+    "post_gray_s": 0.2,
+}
 
 
 @pytest.fixture
@@ -58,3 +78,50 @@ def gpio(tmp_path, monkeypatch):
     monkeypatch.setenv("FAKE_LGPIO_LOG", str(log))
     monkeypatch.syspath_prepend(str(FAKE_LGPIO))
     return log
+
+
+@pytest.fixture
+def launch(tmp_path, monkeypatch):
+    """Start a fast session of either protocol; settings go to its [protocol] table."""
+    from rpi_vstim import behavior_cli
+    from rpi_vstim.cli import main
+    from rpi_vstim.protocols.reward_conditioning import runner
+
+    assets = tmp_path / "images"
+    assets.mkdir()
+    for index in range(16):
+        Image.new("L", (8, 8), index * 10).save(assets / f"image_{index:04d}.png")
+    make = runner.make_trials
+
+    def shortened(*args, **kwargs):
+        trials = make(*args, **kwargs)
+        # Always two rewards, and an omission, whatever the seed.
+        chosen = next(
+            trials[start : start + 8]
+            for start, trial in enumerate(trials)
+            if trial["reward_omission_scheduled"]
+            and sum(t["reward_scheduled"] for t in trials[start : start + 8]) == 2
+        )
+        for index, trial in enumerate(chosen):
+            trial.update(trial_index=index, trial_number=index + 1)
+        return chosen
+
+    monkeypatch.setattr(runner, "make_trials", shortened)
+    monkeypatch.setattr(runner, "FULL_TRIALS", 8)
+    monkeypatch.setattr(runner, "_CLEAN_GRAY_S", 0.1)
+
+    def start(protocol, *arguments, water=("--simulate",), hardware=None, **settings):
+        config = rig(tmp_path, **{"max_session_water_ul": 1000.0, **(hardware or {})})
+        fast = FAST_SPOUT if protocol == "spout-training" else FAST_CONDITIONING
+        config = replace(
+            config,
+            paths=replace(config.paths, asset_root=assets),
+            protocol=replace(config.protocol, name=protocol, parameters={**fast, **settings}),
+        )
+        monkeypatch.setattr(behavior_cli, "load_config", lambda _path: config)
+        return OperatorClient(main, protocol, "run", "--mouse-id", "m1", *water, *arguments)
+
+    start.root = tmp_path / "sessions" / "s"
+    start.mice = tmp_path / "vstim_reward_assignments"
+    start.lock = tmp_path / "reward.lock"
+    return start

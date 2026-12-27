@@ -1,0 +1,76 @@
+{
+  "protocol_id": "reward_conditioning",
+  "display_name": "Reward Conditioning",
+  "description": "Images that predict water: 5 min of gray, 500 trials, 5 min of gray.",
+  "adapter_type": "unix_json_v1",
+  "engine_protocol_id": "reward-conditioning",
+  "executable": ["rpi-vstim"],
+  "working_directory": "/home/pi/rpi_vstim_suite",
+  "control_state_flag": "--control-state-file",
+  "control_state_artifact_type": "rpi_vstim.operator_control_state",
+  "session_metadata_flag": "--operator-session-metadata",
+  "runtime_fields": [
+    {
+      "name": "subject_id",
+      "display_name": "Subject / Mouse ID",
+      "required": true,
+      "type": "subject_id",
+      "cli_flag": "--mouse-id"
+    }
+  ],
+  "parameters": [],
+  "presets": [
+    {
+      "preset_id": "simulation",
+      "display_name": "Simulation (10 trials)",
+      "description": "Neither screen nor valves; a synthetic mouse licks at the rewarded images.",
+      "config_path": "/home/pi/rpi_vstim_suite/config/rigs/pi5_reward.example.toml",
+      "required_files": ["/home/pi/rpi_vstim_suite/config/rigs/pi5_reward.example.toml"],
+      "arguments": [
+        "reward-conditioning", "run", "--config",
+        "/home/pi/rpi_vstim_suite/config/rigs/pi5_reward.example.toml",
+        "--simulate", "--simulate-licks", "--trials", "10",
+        "--pre-background-min", "0", "--post-background-min", "0", "--start-immediately",
+        "--operator-control", "--output-root", "/var/lib/rpi-rig-monitor/simulations"
+      ]
+    },
+    {
+      "preset_id": "water",
+      "display_name": "Real water: known mouse",
+      "description": "Opens the reward valve and records both cameras. The mouse goes on in its current phase. Start the two-photon recording first: START begins the first baseline.",
+      "config_path": "/home/pi/rpi_vstim_suite/config/rigs/rig-01_local.toml",
+      "required_files": ["/home/pi/rpi_vstim_suite/config/rigs/rig-01_local.toml"],
+      "arguments": [
+        "reward-conditioning", "run", "--config",
+        "/home/pi/rpi_vstim_suite/config/rigs/rig-01_local.toml",
+        "--experimental", "--cameras", "--start-immediately", "--operator-control"
+      ]
+    },
+    {
+      "preset_id": "water_new_mouse",
+      "display_name": "Real water: first session of a new mouse",
+      "description": "As above, for a mouse that never did this task on any rig: draws its images and creates its files.",
+      "config_path": "/home/pi/rpi_vstim_suite/config/rigs/rig-01_local.toml",
+      "required_files": ["/home/pi/rpi_vstim_suite/config/rigs/rig-01_local.toml"],
+      "arguments": [
+        "reward-conditioning", "run", "--config",
+        "/home/pi/rpi_vstim_suite/config/rigs/rig-01_local.toml",
+        "--experimental", "--cameras", "--new-mouse", "--start-immediately",
+        "--operator-control"
+      ]
+    },
+    {
+      "preset_id": "water_reversal",
+      "display_name": "Real water: start the reversal",
+      "description": "As above, but swaps which images predict water. Use it for the first reversal session; afterwards the mouse stays in reversal.",
+      "config_path": "/home/pi/rpi_vstim_suite/config/rigs/rig-01_local.toml",
+      "required_files": ["/home/pi/rpi_vstim_suite/config/rigs/rig-01_local.toml"],
+      "arguments": [
+        "reward-conditioning", "run", "--config",
+        "/home/pi/rpi_vstim_suite/config/rigs/rig-01_local.toml",
+        "--experimental", "--cameras", "--contingency-phase", "reversal",
+        "--start-immediately", "--operator-control"
+      ]
+    }
+  ]
+}

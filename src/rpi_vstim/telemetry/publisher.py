@@ -4,8 +4,10 @@ import json
 import socket
 import threading
 from collections import deque
-from dataclasses import asdict, is_dataclass
+from dataclasses import asdict, is_dataclass, replace
 from typing import Any
+
+from .payloads import TelemetryMessage
 
 
 class TelemetryPublisher:
@@ -145,6 +147,25 @@ class UdpTelemetryPublisher(TelemetryPublisher):
         finally:
             if udp_socket is not None:
                 udp_socket.close()
+
+
+class SharedTelemetry(TelemetryPublisher):
+    """One numbered stream of packets for a session and for the process that launched it."""
+
+    def __init__(self, publisher: TelemetryPublisher) -> None:
+        super().__init__()
+        self._publisher = publisher
+        self._sequence_number = 0
+        self._lock = threading.Lock()
+
+    def publish(self, payload: TelemetryMessage) -> bool:
+        with self._lock:
+            numbered = replace(payload, sequence_number=self._sequence_number)
+            self._sequence_number += 1
+            return self._publisher.publish(numbered)
+
+    def close(self) -> None:
+        """Does nothing: the launcher closes the publisher after the last status."""
 
 
 class InMemoryTelemetryPublisher(TelemetryPublisher):

@@ -25,6 +25,7 @@ from rpi_vstim.protocols.behavior import (
     BehaviorSession,
     BehaviorSessionError,
     OperatorStop,
+    PreparedSession,
     RunOptions,
     Segment,
     legacy_event_type,
@@ -128,6 +129,8 @@ class _Conditioning:
         self._go = Event()
         self._pictures: dict[str, bytes] = {}
         self._gray = b""
+        self._images_sent = 0
+        self._cut_short = False
         if settings.start_immediately:
             self._go.set()
 
@@ -169,7 +172,7 @@ class _Conditioning:
             metadata={"mouse_id": settings.mouse_id, "contingency_phase": self.phase},
         )
 
-    def _prepare_pictures(self) -> None:
+    def prepare_pictures(self) -> None:
         session, display = self.session, self.session.config.display
         self._gray = session.gray()
         resolver = AssetResolver(session.config.paths.asset_root)
@@ -190,14 +193,35 @@ class _Conditioning:
         yield Segment("waiting", self._gray, done=self._go.is_set)
         for event in self.plan().events:
             name = event.metadata.get("image_filename")
+            if self._cut_short or (name and self.session.stop_requested):
+                self._cut_short = True
+                # The display cannot stop before its second frame.
+                yield Segment("ending", self._gray, 2)
+                return
+            self._images_sent += bool(name)
             yield Segment(
                 event.event_id,
                 self._pictures[name] if name else self._gray,
                 event.frame_count,
+                (lambda: False) if name else self._end_here,
                 asset_key=name or "gray",
                 photodiode=event.photodiode,
                 trial_id=event.trial_id or "",
             )
+
+    def _end_here(self) -> bool:
+        """Cut this gray short: the monitor asked to stop, and no water is left to clear."""
+        session, shown = self.session, len(self.onsets)
+        if not session.stop_requested or shown < self._images_sent:
+            return False
+        if (
+            shown
+            and self.trials[shown - 1]["suction_scheduled"]
+            and session.outcome("SUCTION_OFF", f"suction-{shown}") is None
+        ):
+            return False
+        self._cut_short = True
+        return True
 
     def _on_segment(self, segment: Segment, at_ns: int) -> None:
         """Called at the first flip of a picture, so all timing starts here."""
@@ -251,15 +275,20 @@ class _Conditioning:
     # Running
 
     def body(self, session: BehaviorSession) -> None:
-        self._prepare_pictures()
+        if not self._pictures:
+            self.prepare_pictures()
         session.show(self._segments(), self._on_segment)
         if not self._go.is_set():
             self._wait_for_operator()
             self._go.set()
+        if session.control is not None:
+            session.control.set_remaining(self.plan().total_frames / self.settings.refresh_hz)
         screen = session.screen
         assert screen is not None
         session.wait_until(lambda: screen.all_shown, tick=self._follow)
         self._follow(ended=True)
+        if self._cut_short:
+            session.end_if_asked()
 
     def _wait_for_operator(self) -> None:
         """Hold the gray screen until the recording is ready; test drops count as bait."""
@@ -269,10 +298,17 @@ class _Conditioning:
         session.say(
             "Gray screen is on. Enter = start the baseline, R = one test drop, "
             "V = test suction, Q = abort"
+            if session.control is None
+            else "Gray screen is on: waiting for the monitor"
         )
         tests = 0
         while True:
             session.check()
+            session.end_if_asked()
+            allowed = session.bait_allowed(tests)
+            session.keys.offer(
+                begin_task="\n", test_suction="v", deliver_bait="r" if allowed else None
+            )
             key = session.keys.poll()
             if key is None:
                 time.sleep(0.01)
@@ -280,7 +316,7 @@ class _Conditioning:
                 return
             elif key in ("q", "Q"):
                 raise OperatorStop("aborted by operator before the baseline")
-            elif key in ("r", "R") and not session.bait_allowed(tests):
+            elif key in ("r", "R") and not allowed:
                 session.say("Water limit reached: no more test drops")
             elif key in ("r", "R"):
                 tests += 1
@@ -399,6 +435,7 @@ class _Conditioning:
                 "session_id": session.options.session_id,
                 "status": session.status,
                 "dry_run": session.options.dry,
+                **session.early_stop(),
                 "contingency_phase": self.phase,
                 "phase_before_session": self.mouse.phase,
                 "sequence_seed": self.settings.seed,
@@ -435,7 +472,7 @@ class _Conditioning:
             full_trial_count=FULL_TRIALS,
         )
         checks = {
-            "the session ran to its end": session.status == "COMPLETE",
+            "the session ran to its end": session.ran_to_its_end,
             "the protocol was followed exactly": protocol["qc_pass"],
             "no action was missed": not any(
                 value for name, value in counts.items() if name.endswith("_missed")
@@ -491,7 +528,21 @@ def run_reward_conditioning(
     cohort_root: Path,
     say: Callable[[str], None] | None = None,
 ) -> BehaviorResult:
-    if not settings.start_immediately and not TerminalKeys().available:
+    return prepare_reward_conditioning(
+        config, settings, options, cohort_root=cohort_root, say=say
+    ).run()
+
+
+def prepare_reward_conditioning(
+    config: Config,
+    settings: ConditioningSettings,
+    options: RunOptions,
+    *,
+    cohort_root: Path,
+    say: Callable[[str], None] | None = None,
+) -> PreparedSession:
+    keyboard = options.control is None
+    if not settings.start_immediately and keyboard and not TerminalKeys().available:
         raise ConfigError(
             "starting by key press needs an interactive terminal; or use --start-immediately"
         )
@@ -534,9 +585,16 @@ def run_reward_conditioning(
             f"the shortest interval must be at least {needed_s:g} s, to leave "
             f"{_CLEAN_GRAY_S:g} s of gray after suction"
         )
-    if mouse.is_new and not options.dry:
-        mouse = replace(store.create(settings.mouse_id), is_new=True)
     task = _Conditioning(session, settings, mouse, phase, trials, store)
+    return PreparedSession(session, lambda: _run(task), task.prepare_pictures)
+
+
+def _run(task: _Conditioning) -> BehaviorResult:
+    session, settings, store, phase = task.session, task.settings, task.store, task.phase
+    options, trials = session.options, task.trials
+    if task.mouse.is_new and not options.dry:
+        task.mouse = replace(store.create(settings.mouse_id), is_new=True)
+    mouse = task.mouse
     minutes = task.plan().total_frames / settings.refresh_hz / 60
     session.say(
         f"Mouse {settings.mouse_id} ({'new' if mouse.is_new else 'files in ' + str(store.root)}): "
