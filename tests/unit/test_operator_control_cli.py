@@ -1,11 +1,14 @@
 import json
 import os
+import signal
 import socket
 import threading
 import time
 from dataclasses import replace
+from types import SimpleNamespace
 from typing import ClassVar
 
+import pytest
 from PIL import Image
 
 from rpi_vstim import cli
@@ -188,3 +191,50 @@ def test_natural_image_cli_operator_control_is_opt_in_and_reconnectable(tmp_path
             instance.release.set()
         if thread.is_alive():
             thread.join(3)
+
+
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])
+def test_stop_signal_aborts_the_operator_session_and_waits_for_it(
+    tmp_path, default_stop_signals, signum
+):
+    saved = []
+
+    def run(control):
+        os.kill(os.getpid(), signum)
+        deadline = time.monotonic() + 5
+        while not control.abort_requested and time.monotonic() < deadline:
+            time.sleep(0.01)
+        time.sleep(0.2)  # The session is still being saved when the main thread gets the signal.
+        saved.append(control.abort_requested)
+        return SimpleNamespace(status="ABORTED", session_root=tmp_path, error=None)
+
+    socket_path = f"/tmp/rpi-vstim-signal-{os.getpid()}.sock"
+    state_path = tmp_path / "operator-state.json"
+
+    def start():
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            try:
+                if _send(socket_path, {"command": "status"})["status"]["state"] == "READY":
+                    break
+            except (FileNotFoundError, ConnectionRefusedError):
+                pass
+            time.sleep(0.01)
+        _send(socket_path, {"schema_version": 1, "request_id": "start", "command": "start"})
+
+    starter = threading.Thread(target=start)
+    starter.start()
+    # Signals only reach the main thread, so the session has to run from it here.
+    exit_code = cli._run_operator_session(
+        session_id="signal",
+        protocol="natural-images",
+        prepare=lambda: {"duration_s": 1.0},
+        run=run,
+        socket_path=socket_path,
+        state_file_path=state_path,
+        telemetry_port=None,
+    )
+    starter.join()
+    assert exit_code == 130
+    assert saved == [True]
+    assert json.loads(state_path.read_text(encoding="utf-8"))["state"] == "ABORTED"

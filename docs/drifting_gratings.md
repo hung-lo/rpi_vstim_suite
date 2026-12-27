@@ -89,6 +89,10 @@ indices and actual kernel timestamps when exposed. The display request time is
 not physical monitor onset. Photodiode measurement is still required for
 physical visual-onset calibration.
 
+Ctrl-C, `kill`, or a dropped SSH connection ends a run early with status
+`INTERRUPTED`. Gratings already shown keep their events and KMS times, and one cut
+short gets `STIMULUS_TRUNCATED` instead of `STIMULUS_PRESENTATION_END`.
+
 ## Short Pi smoke
 
 The smoke config presents all eight orientations once. On the Pi, build the

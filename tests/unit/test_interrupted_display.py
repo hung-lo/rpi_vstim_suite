@@ -2,12 +2,9 @@
 
 import json
 import os
-import shlex
 import signal
-import sys
 import time
 from dataclasses import replace
-from pathlib import Path
 from threading import Timer
 
 import pytest
@@ -21,22 +18,10 @@ from rpi_vstim.display.transport import DisplaySequenceFrame, DisplaySequenceMet
 
 pytestmark = pytest.mark.usefixtures("default_stop_signals")
 
-FIXTURE = Path(__file__).parents[1] / "fixtures" / "fake_kms_stream.py"
 # As on a real display, one frame fills the pipe, so only a frame or two is ever in flight.
 WIDTH, HEIGHT = 256, 128
 FRAME = bytes(WIDTH * HEIGHT * 2)
 DISPLAY = DisplayConfig(width_px=WIDTH, height_px=HEIGHT, refresh_hz=60.0)
-
-
-@pytest.fixture
-def fake_kms(tmp_path):
-    binary = tmp_path / "fake_kms"
-    binary.write_text(
-        f'#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(FIXTURE))} "$@"\n',
-        encoding="utf-8",
-    )
-    binary.chmod(0o755)
-    return binary
 
 
 def make_frames(count, *, delay_s=0.0, fail_at=None):
@@ -147,20 +132,6 @@ def demo_config(tmp_path):
 def read_events(result):
     lines = (result.session_root / "events.jsonl").read_text(encoding="utf-8").splitlines()
     return [json.loads(line) for line in lines]
-
-
-@pytest.fixture
-def fake_display_probe(monkeypatch):
-    monkeypatch.setattr(
-        "rpi_vstim.display.kms.probe_config",
-        lambda config: {
-            "stimulus": {
-                "connector": config.stimulus_connector,
-                "mode": f"{WIDTH}x{HEIGHT}",
-                "refresh_hz": 60.0,
-            }
-        },
-    )
 
 
 @pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])

@@ -71,6 +71,10 @@ photodiode-measured physical onset; photodiode calibration remains pending.
 There is no protocol TTL assignment. GPIO9 remains reserved for NeuroKairos,
 and no other GPIO output is claimed by retinotopy.
 
+Ctrl-C, `kill`, or a dropped SSH connection ends a run early with status
+`INTERRUPTED`. Sweeps already shown keep their events and KMS times, and one cut
+short gets `STIMULUS_TRUNCATED` instead of `STIMULUS_PRESENTATION_END`.
+
 ## Preview, cache, and short smoke
 
 The preview shows start, middle, and end frames for every enabled direction and

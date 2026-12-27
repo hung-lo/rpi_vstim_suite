@@ -1,3 +1,4 @@
+# ruff: noqa: E402 - the project imports below need the optional packages checked first.
 import csv
 import hashlib
 import json

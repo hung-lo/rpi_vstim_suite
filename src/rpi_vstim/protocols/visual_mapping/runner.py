@@ -17,9 +17,11 @@ from rpi_vstim.camera import (
     enumerate_rpicam_cameras,
     resolve_camera_identities,
 )
+from rpi_vstim.core.camera import CameraState
 from rpi_vstim.core.config import Config, ConfigError
+from rpi_vstim.core.interrupts import defer_session_signals, session_signals
 from rpi_vstim.core.preflight import PreflightReport
-from rpi_vstim.core.session import atomic_write_json, new_session
+from rpi_vstim.core.session import SessionOutput, atomic_write_json, new_session
 from rpi_vstim.core.unified_events import SessionClock, UnifiedEventStream
 from rpi_vstim.display.fake import FakeDisplayBackend
 from rpi_vstim.display.kms import KmsDisplayBackend
@@ -292,6 +294,97 @@ def _enrich_plan_for_session(protocol_name: str, plan: Any, settings: Any, refre
     return replace(plan, events=tuple(events), metadata=metadata)
 
 
+def _record_display_payload(
+    events: UnifiedEventStream,
+    session: SessionOutput,
+    plan: Any,
+    payload: dict[str, Any],
+    *,
+    clock: SessionClock,
+    request_ns: int,
+    refresh_hz: float,
+    frame_rows: list[dict[str, Any]],
+) -> None:
+    """Save the flip trace of a sequence, whether it finished or stopped early.
+
+    `frame_rows` is the retinotopy frame plan, and is empty for other protocols.
+    """
+    completed_frames = int(payload.get("completed_frame_count", plan.total_frames))
+    events_by_frame = _frame_event_map(payload)
+    for planned in plan.events:
+        if planned.kind not in {"drifting-grating", "retinotopy-sweep"}:
+            continue
+        start_index = planned.planned_start_frame
+        if start_index >= completed_frames:
+            continue
+        end_index = start_index + planned.frame_count - 1
+        truncated = end_index >= completed_frames
+        first_ns = _trace_time(events_by_frame.get(start_index), payload)
+        last_ns = _trace_time(events_by_frame.get(min(end_index, completed_frames - 1)), payload)
+        planned_onset_ns = request_ns + round(start_index / refresh_hz * 1_000_000_000)
+        fields = {
+            "protocol_event_id": planned.event_id,
+            "trial_index": planned.trial_id,
+            "condition": planned.sequence_id,
+            "planned_onset_frame": start_index,
+            "planned_onset_s": start_index / refresh_hz,
+            "planned_onset_monotonic_ns": planned_onset_ns,
+            "planned_onset_utc_ns": clock.fields(planned_onset_ns)["utc_ns"],
+            "stimulus_frame_count": planned.frame_count,
+            "display_sequence_request_monotonic_ns": request_ns,
+            "display_sequence_request_utc_ns": clock.fields(request_ns)["utc_ns"],
+            "actual_first_kms_monotonic_ns": first_ns,
+            "actual_last_kms_monotonic_ns": last_ns,
+            "actual_first_kms_utc_ns": clock.fields(first_ns)["utc_ns"] if first_ns else None,
+            "actual_last_kms_utc_ns": clock.fields(last_ns)["utc_ns"] if last_ns else None,
+            "kms_trace_first_frame_index": start_index,
+            "kms_trace_last_frame_index": min(end_index, completed_frames - 1),
+            "timing_semantics": "one KMS sequence request plus per-boundary KMS timing; not photodiode-measured physical onset",
+            **planned.metadata,
+        }
+        events.emit_reliable(
+            "STIMULUS_PRESENTATION_START",
+            source_monotonic_ns=first_ns or request_ns,
+            **fields,
+        )
+        if truncated:
+            events.emit_reliable(
+                "STIMULUS_TRUNCATED",
+                source_monotonic_ns=last_ns or request_ns,
+                protocol_event_id=planned.event_id,
+                trial_index=planned.trial_id,
+                presented_frame_count=completed_frames - start_index,
+                planned_frame_count=planned.frame_count,
+                completed_frame_count=completed_frames,
+            )
+            continue
+        events.emit_reliable(
+            "STIMULUS_PRESENTATION_END",
+            source_monotonic_ns=last_ns or request_ns,
+            protocol_event_id=planned.event_id,
+            trial_index=planned.trial_id,
+            actual_last_kms_monotonic_ns=last_ns,
+            kms_trace_last_frame_index=end_index,
+        )
+    if frame_rows:
+        from rpi_vstim.protocols.retinotopy.sequence import (
+            update_actual_kms_mapping,
+            write_frame_plan,
+        )
+        update_actual_kms_mapping(frame_rows, payload.get("flip_events", []))
+        write_frame_plan(session.context.session_root / "retinotopy_frame_plan.csv", frame_rows)
+    session.write_display_result(payload)
+    atomic_write_json(session.context.session_root / "kms_timing_trace.json", payload)
+    events.emit_reliable(
+        "DISPLAY_TRACE_COMPLETE",
+        source_monotonic_ns=payload.get("last_page_flip_callback_monotonic_ns"),
+        completed_frame_count=payload.get("completed_frame_count"),
+        missed_vblank_count=payload.get("missed_vblank_count"),
+        estimated_dropped_frame_count=payload.get("estimated_dropped_frame_count"),
+    )
+
+
+@session_signals()
 def run_visual_mapping(
     config: Config,
     *,
@@ -358,6 +451,7 @@ def run_visual_mapping(
     camera_commands: list[list[str]] = []
     camera_manifest: list[dict[str, Any]] = []
     display_payload: dict[str, Any] | None = None
+    display_recorded = False
     status = "FAILED"
     error: str | None = None
     cleanup_errors: list[str] = []
@@ -528,6 +622,8 @@ def run_visual_mapping(
                         logical_frame += 1
 
         display_payload = display.present_sequence(frame_stream())
+        # The stimulus is over, so a late Ctrl-C must not cut off saving its trace.
+        defer_session_signals()
         if int(display_payload.get("completed_frame_count", -1)) != plan.total_frames:
             raise VisualMappingRunError("display completed a different frame count than planned")
         if not simulate:
@@ -541,71 +637,23 @@ def run_visual_mapping(
                 raise VisualMappingRunError("KMS trace frame indices are not contiguous")
             if int(display_payload.get("flip_events_stored", -1)) != plan.total_frames:
                 raise VisualMappingRunError("KMS result did not retain every planned flip event")
-        events_by_frame = _frame_event_map(display_payload)
-        for planned in plan.events:
-            if planned.kind not in {"drifting-grating", "retinotopy-sweep"}:
-                continue
-            start_index = planned.planned_start_frame
-            end_index = start_index + planned.frame_count - 1
-            first = events_by_frame.get(start_index)
-            last = events_by_frame.get(end_index)
-            first_ns = _trace_time(first, display_payload)
-            last_ns = _trace_time(last, display_payload)
-            planned_onset_ns = request_ns + round(
-                start_index / configured.display.refresh_hz * 1_000_000_000
-            )
-            fields = {
-                "protocol_event_id": planned.event_id,
-                "trial_index": planned.trial_id,
-                "condition": planned.sequence_id,
-                "planned_onset_frame": start_index,
-                "planned_onset_s": start_index / configured.display.refresh_hz,
-                "planned_onset_monotonic_ns": planned_onset_ns,
-                "planned_onset_utc_ns": clock.fields(planned_onset_ns)["utc_ns"],
-                "stimulus_frame_count": planned.frame_count,
-                "display_sequence_request_monotonic_ns": request_ns,
-                "display_sequence_request_utc_ns": clock.fields(request_ns)["utc_ns"],
-                "actual_first_kms_monotonic_ns": first_ns,
-                "actual_last_kms_monotonic_ns": last_ns,
-                "actual_first_kms_utc_ns": clock.fields(first_ns)["utc_ns"] if first_ns else None,
-                "actual_last_kms_utc_ns": clock.fields(last_ns)["utc_ns"] if last_ns else None,
-                "kms_trace_first_frame_index": start_index,
-                "kms_trace_last_frame_index": end_index,
-                "timing_semantics": "one KMS sequence request plus per-boundary KMS timing; not photodiode-measured physical onset",
-                **planned.metadata,
-            }
-            events.emit_reliable(
-                "STIMULUS_PRESENTATION_START",
-                source_monotonic_ns=first_ns or request_ns,
-                **fields,
-            )
-            events.emit_reliable(
-                "STIMULUS_PRESENTATION_END",
-                source_monotonic_ns=last_ns or request_ns,
-                protocol_event_id=planned.event_id,
-                trial_index=planned.trial_id,
-                actual_last_kms_monotonic_ns=last_ns,
-                kms_trace_last_frame_index=end_index,
-            )
-        if protocol_name == "retinotopy":
-            from rpi_vstim.protocols.retinotopy.sequence import (
-                update_actual_kms_mapping,
-                write_frame_plan,
-            )
-            update_actual_kms_mapping(frame_rows, display_payload.get("flip_events", []))
-            write_frame_plan(session.context.session_root / "retinotopy_frame_plan.csv", frame_rows)
-        session.write_display_result(display_payload)
-        atomic_write_json(session.context.session_root / "kms_timing_trace.json", display_payload)
-        events.emit_reliable(
-            "DISPLAY_TRACE_COMPLETE",
-            source_monotonic_ns=display_payload.get("last_page_flip_callback_monotonic_ns"),
-            completed_frame_count=display_payload.get("completed_frame_count"),
-            missed_vblank_count=display_payload.get("missed_vblank_count"),
-            estimated_dropped_frame_count=display_payload.get("estimated_dropped_frame_count"),
+        display_recorded = True
+        _record_display_payload(
+            events,
+            session,
+            plan,
+            display_payload,
+            clock=clock,
+            request_ns=request_ns,
+            refresh_hz=configured.display.refresh_hz,
+            frame_rows=frame_rows,
         )
         if camera_failures:
             raise VisualMappingRunError("required camera failed: " + "; ".join(camera_failures))
         if use_cameras:
+            # The watchdog would report a camera that stops on request as a failure.
+            camera_watch_stop.set()
+            camera_watch_thread.join(timeout=2.0)
             camera_interval, timing_source = _display_interval(display_payload)
             statuses = cameras.stop(
                 scientific_interval_monotonic_ns=camera_interval,
@@ -613,23 +661,40 @@ def run_visual_mapping(
             )
             cameras_active = False
             camera_manifest = [item.as_dict() for item in statuses]
-            if any(item.required and item.state.value != "STOPPED" for item in statuses):
+            if any(item.required and item.state != CameraState.COMPLETED for item in statuses):
                 raise VisualMappingRunError("one or more required cameras failed finalization")
             atomic_write_json(
                 session.context.session_root / "visual_mapping_camera_commands.json",
                 {"commands": camera_commands},
             )
         status = "COMPLETE"
-    except KeyboardInterrupt:
+    except KeyboardInterrupt as exc:
         status, error = "INTERRUPTED", "operator interrupted session"
-        events.emit_reliable("SESSION_INTERRUPTED", reason="SIGINT")
+        events.emit_reliable("SESSION_INTERRUPTED", reason=getattr(exc, "signal_name", "SIGINT"))
+        display_payload = display_payload or getattr(exc, "display_payload", None)
     except Exception as exc:  # noqa: BLE001 - preserve an incomplete session after any runtime failure
         status, error = "FAILED", str(exc)
+        display_payload = display_payload or getattr(exc, "display_payload", None)
         try:
             events.emit_reliable("SESSION_FAILURE", error=error)
         except Exception as emit_exc:  # noqa: BLE001 - the original failure remains authoritative
             cleanup_errors.append(f"failure event logging: {emit_exc}")
     finally:
+        defer_session_signals()
+        if display_payload is not None and request_ns is not None and not display_recorded:
+            try:
+                _record_display_payload(
+                    events,
+                    session,
+                    plan,
+                    display_payload,
+                    clock=clock,
+                    request_ns=request_ns,
+                    refresh_hz=configured.display.refresh_hz,
+                    frame_rows=frame_rows,
+                )
+            except Exception as exc:  # noqa: BLE001 - continue releasing remaining services
+                cleanup_errors.append(f"partial display trace: {exc}")
         camera_watch_stop.set()
         if camera_watch_thread is not None:
             camera_watch_thread.join(timeout=2.0)
@@ -643,7 +708,7 @@ def run_visual_mapping(
                     coverage_timing_source=source,
                 )
                 camera_manifest = [item.as_dict() for item in statuses]
-                if any(item.required and item.state.value != "STOPPED" for item in statuses):
+                if any(item.required and item.state != CameraState.COMPLETED for item in statuses):
                     cleanup_errors.append("required camera finalization failed")
             except Exception as exc:  # noqa: BLE001 - continue releasing remaining services
                 cleanup_errors.append(f"camera cleanup: {exc}")
