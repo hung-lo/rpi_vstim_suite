@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -61,6 +62,7 @@ FRAME_PLAN_FIELDS = (
     "boundary_visual_angle_y_deg",
     "first_kms_kernel_event_ns",
     "first_kms_callback_monotonic_ns",
+    "first_kms_utc_ns",
 )
 
 
@@ -159,6 +161,7 @@ def build_frame_plan_rows(
                 "boundary_visual_angle_y_deg": angle_y,
                 "first_kms_kernel_event_ns": "",
                 "first_kms_callback_monotonic_ns": "",
+                "first_kms_utc_ns": "",
             })
             global_refresh += refresh_count
     return rows
@@ -175,6 +178,7 @@ def write_frame_plan(path: Path, rows: list[dict[str, Any]]) -> None:
 def update_actual_kms_mapping(
     rows: list[dict[str, Any]],
     flip_events: list[dict[str, Any]],
+    utc_ns: Callable[[dict[str, Any]], int | str],
 ) -> None:
     by_frame = {int(item["frame_index"]): item for item in flip_events if "frame_index" in item}
     for row in rows:
@@ -183,5 +187,6 @@ def update_actual_kms_mapping(
             continue
         row["first_kms_kernel_event_ns"] = item.get("kernel_event_ns", "")
         row["first_kms_callback_monotonic_ns"] = item.get("callback_monotonic_ns", "")
+        row["first_kms_utc_ns"] = utc_ns(item)
 
 

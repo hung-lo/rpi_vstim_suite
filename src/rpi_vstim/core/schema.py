@@ -17,6 +17,7 @@ SUPPORTED_SCHEMA_VERSIONS = {
     "display_summary": 1,
     "resource_summary": 1,
     "camera_manifest": 1,
+    "clock_status": 1,
 }
 
 

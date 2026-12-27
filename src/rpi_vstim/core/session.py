@@ -498,6 +498,7 @@ def inspect_session(root: Path | str, *, deep_camera_qc: bool = False) -> dict[s
     ):
         if (session_root / name).is_file():
             read_json(session_root / name, artifact)
+    clock_status = read_json(session_root / "clock_status.json", "clock_status")
     display_stream = session_root / "display_results.jsonl"
     stream_records = 0
     display_timing: dict[str, Any] | None = None
@@ -678,6 +679,7 @@ def inspect_session(root: Path | str, *, deep_camera_qc: bool = False) -> dict[s
         "orphan_artifacts": orphan_artifacts,
         "corrupt_artifacts": sorted(set(corrupt_artifacts)),
         "schema_errors": schema_errors,
+        "clock_warnings": clock_status.get("warnings", []),
         "incomplete": bool(
             (session_root / ".session-incomplete").exists()
             or manifest.get("incomplete", True)

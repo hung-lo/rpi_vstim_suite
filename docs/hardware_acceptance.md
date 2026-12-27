@@ -12,7 +12,7 @@ IRIG recovery, standalone USB audio, and the approximately two-minute
 [full-stack visual/USB-audio coexistence run](hardware/pi5_av_coexistence_2026-10-16.md).
 
 Still pending are animal-facing water calibration, audio SPL and physical
-acoustic-onset calibration, photodiode visual-onset calibration, and downstream
-acquisition-device IRIG validation. GPIO line checks do not constitute a
+acoustic-onset calibration, and a comparison of the event log with a photodiode and IRIG
+[recorded together](timing.md#aligning-with-other-recordings). GPIO line checks do not constitute a
 validated fluidics or behavioral apparatus.
 

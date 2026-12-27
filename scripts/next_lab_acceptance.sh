@@ -26,7 +26,7 @@ Safe checks:
   rpi-vstim inspect-session /mnt/behavbox_ssd/sessions/<session-id> --json
 
 Never format disks, change fstab, reboot, touch GPIO, or deliver reward.
-Photodiode acceptance remains deferred until a sensor is available.
+Compare the recorded photodiode with the event log as described in docs/timing.md.
 EOF
 
 if [[ "$mode" == "dry-run" ]]; then

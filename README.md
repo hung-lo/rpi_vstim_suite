@@ -33,8 +33,8 @@ capabilities.
 | USB audio with the full VStim stack | **Validated** in a ~2-minute Pi 5 coexistence run; [session record](docs/hardware/pi5_av_coexistence_2026-10-16.md) |
 
 Still pending are final animal-facing water calibration, audio SPL calibration
-at the mouse position, physical acoustic-onset calibration, photodiode
-visual-onset calibration, and downstream acquisition-device IRIG validation.
+at the mouse position, physical acoustic-onset calibration, and a comparison of
+the event log with a photodiode and IRIG recorded together.
 Drifting gratings, retinotopy, spout training, and reward conditioning run on the
 current display software, but have not been validated on the Pi yet. See [the Pi 5 deployment notes](docs/pi5_rig.md) and
 [hardware records](docs/hardware/).

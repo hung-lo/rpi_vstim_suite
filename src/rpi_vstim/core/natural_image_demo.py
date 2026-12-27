@@ -27,6 +27,7 @@ from rpi_vstim.camera import (
 from rpi_vstim.control import ExperimentControl
 from rpi_vstim.core.assets import AssetPreparer, AssetResolver, build_selected_asset_manifest
 from rpi_vstim.core.camera import CameraState
+from rpi_vstim.core.clock_check import ClockCheck
 from rpi_vstim.core.config import Config, ConfigError
 from rpi_vstim.core.interrupts import defer_session_signals, session_signals
 from rpi_vstim.core.preflight import PreflightReport
@@ -1031,6 +1032,7 @@ def run_natural_image_demo(
         )
         if start_metadata else SessionClock.start(session_id)
     )
+    clock_check = ClockCheck(clock, session.context.session_root, simulated=simulate)
     events = UnifiedEventStream(session.context.session_root / "events.jsonl", session_id=session_id, clock=clock)
     display: KmsDisplayBackend | FakeDisplayBackend | None = None
     monitor: LgpioLickMonitor | None = None
@@ -1110,6 +1112,7 @@ def run_natural_image_demo(
                         )
 
     try:
+        clock_check.start()
         if control is not None:
             def write_control_event(item: dict[str, Any]) -> None:
                 fields = item.copy()
@@ -1125,8 +1128,8 @@ def run_natural_image_demo(
                     "storage": "session_open",
                     "gpio": "monitoring" if use_licks else "not_requested",
                     "audio": "not_requested" if audio is None else "preparing",
-                    "irig": "external_not_probed",
-                    "chrony": "external_not_probed",
+                    "irig": clock_check.label("irig"),
+                    "chrony": clock_check.label("chrony"),
                 },
                 protocol_state={"phase": "session_start", "planned_frames": plan.total_frames},
             )
@@ -1653,6 +1656,7 @@ def run_natural_image_demo(
         if camera_failures and status == "COMPLETE":
             status = "FAILED"
             error = "required camera failed: " + "; ".join(camera_failures)
+        clock_check.finish(events.emit_reliable)
         events.emit("SESSION_END", status=status, error=error, interrupted=interrupted)
         try:
             event_diagnostics = events.close()

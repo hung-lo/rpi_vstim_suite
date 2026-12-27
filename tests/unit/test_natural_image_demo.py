@@ -141,8 +141,12 @@ def test_natural_demo_is_hardware_free_without_licks_or_cameras(tmp_path, monkey
         "IMAGE_ONSET",
         "IMAGE_OFFSET",
         "DISPLAY_RELEASED",
+        "CLOCK_CHECK",
         "SESSION_END",
     }
+    assert {"start", "end"} <= json.loads(
+        (result.session_root / "clock_status.json").read_text()
+    ).keys()
     assert all(
         {"utc_time", "utc_ns", "monotonic_ns", "session_elapsed_s"} <= record.keys()
         for record in records

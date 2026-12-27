@@ -86,8 +86,8 @@ directory referenced by the session.
 
 `STIMULUS_PRESENTATION_START/END` events link planned frames to KMS trace frame
 indices and actual kernel timestamps when exposed. The display request time is
-not physical monitor onset. Photodiode measurement is still required for
-physical visual-onset calibration.
+not physical monitor onset. The recorded photodiode gives the physical onset of each
+grating; see [timing](timing.md#aligning-with-other-recordings).
 
 Ctrl-C, `kill`, or a dropped SSH connection ends a run early with status
 `INTERRUPTED`. Gratings already shown keep their events and KMS times, and one cut

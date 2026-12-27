@@ -17,7 +17,8 @@ accept the SD card as production storage.
    intervals, camera output growth, and cleanup.
 6. Validate GPIO/reward/lick wiring and water limits only after pin ownership,
    polarity, and pulse widths are confirmed by the hardware owner.
-7. Photodiode validation remains deferred until a photodiode is available.
+7. Record the photodiode and IRIG on one device, and compare the light onsets with the
+   event log as described in [timing](timing.md#aligning-with-other-recordings).
 
 Every hardware result must retain the command, commit, config digest, storage
 identity, camera resolution report, and raw timing trace. Historical traces are

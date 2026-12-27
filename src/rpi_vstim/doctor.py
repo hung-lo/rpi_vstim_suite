@@ -12,6 +12,7 @@ from pathlib import Path
 
 from . import __version__
 from .camera.identity import enumerate_rpicam_cameras
+from .core.clock_check import IRIG_SERVICE, chrony_state
 from .core.config import Config
 from .core.provenance import resolve_source_commit
 from .core.storage import _mount_info
@@ -84,6 +85,7 @@ def inspect_machine(config: Config) -> dict[str, object]:
         "cameras": {"status": camera_status, "devices": cameras},
         "gpio_backend_available": importlib.util.find_spec("lgpio") is not None,
         "storage": storage,
-        "neurokairos": _service("neurokairos"),
+        "neurokairos": _service(IRIG_SERVICE),
         "chrony": _service("chrony"),
+        "system_clock": chrony_state(_command),
     }

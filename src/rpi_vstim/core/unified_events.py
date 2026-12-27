@@ -12,6 +12,8 @@ from queue import Full, Queue
 from threading import Event, Lock, Thread
 from typing import Any
 
+from .timestamps import clock_pair
+
 
 def _utc_text(utc_ns: int) -> str:
     seconds, nanoseconds = divmod(int(utc_ns), 1_000_000_000)
@@ -33,7 +35,7 @@ class SessionClock:
     def start(cls, session_id: str) -> SessionClock:
         # Sample both clocks together.  The monotonic clock remains authoritative
         # for ordering; realtime is derived from this single startup mapping.
-        return cls(session_id, time.time_ns(), time.monotonic_ns())
+        return cls(session_id, *clock_pair())
 
     def fields(self, source_monotonic_ns: int | None = None) -> dict[str, Any]:
         monotonic = time.monotonic_ns() if source_monotonic_ns is None else int(source_monotonic_ns)

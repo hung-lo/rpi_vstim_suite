@@ -50,7 +50,8 @@ Every session writes `retinotopy_frame_plan.csv`. Each source movement row has:
   pixels
 - screen dimensions, active width/height, eye distance, and screen-center convention
 - derived planar screen coordinates in cm and degrees of visual angle
-- actual first KMS kernel/callback timestamp when the current display result exposes it
+- actual first KMS kernel/callback timestamp when the current display result exposes it,
+  and the same time in UTC (`first_kms_utc_ns`) for alignment with IRIG recordings
 
 Pixel coordinates start at the top-left pixel center, with X increasing right
 and Y increasing down. Screen-plane coordinates use the pixel-grid center as
@@ -66,9 +67,9 @@ CSV. Together with the KMS trace, this lets an offline analysis map neural
 samples to the scheduled stimulus position without reverse-engineering the
 renderer. Geometry comes from the rig profile, not protocol constants.
 
-The CSV's KMS timestamps are software display timing. They are not
-photodiode-measured physical onset; photodiode calibration remains pending.
-There is no protocol TTL assignment. GPIO9 remains reserved for NeuroKairos,
+The CSV's KMS timestamps are software display timing. The recorded photodiode gives the
+physical onset of each sweep, and [IRIG](timing.md#aligning-with-other-recordings) the
+common time. There is no protocol TTL, and none is needed. GPIO9 remains reserved for NeuroKairos,
 and no other GPIO output is claimed by retinotopy.
 
 Ctrl-C, `kill`, or a dropped SSH connection ends a run early with status

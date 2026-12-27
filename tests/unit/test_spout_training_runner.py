@@ -55,7 +55,9 @@ def test_simulated_training_stops_when_the_mouse_has_learned(tmp_path):
     assert names.count("reward_valve_on") == names.count("suction_on") == 4
     trace = json.loads((result.session_root / "kms_timing_trace.json").read_text())
     assert trace["completed_frame_count"] == len(trace["flip_events"]) > 60
-    assert not inspect_session(result.session_root)["incomplete"]
+    inspected = inspect_session(result.session_root)
+    assert not inspected["incomplete"] and inspected["clock_warnings"] == []
+    assert len(events(result, "CLOCK_CHECK")) == 1
 
 
 def test_automatic_bait_is_kept_out_of_the_training_score(tmp_path):

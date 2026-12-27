@@ -879,6 +879,7 @@ def main(argv: list[str] | None = None) -> int:
             session_id = args.session_id or datetime.now(UTC).strftime("audio-pilot-%Y%m%dT%H%M%S%fZ")
             audio = FakeAudio() if args.simulate else SoundDeviceAudio(settings.device_name_match)
             result = run_audio_pilot(config, settings, audio, session_id=session_id,
+                                     simulated=args.simulate,
                                      sleep=(lambda _seconds: None) if args.simulate else time.sleep)
         except (AudioError, ConfigError, OSError, TypeError, ValueError, RuntimeError,
                 KeyboardInterrupt) as exc:
@@ -1408,4 +1409,5 @@ def _format_inspection(report: dict[str, object]) -> str:
         f"status={report['status']} incomplete={report['incomplete']} "
         f"missing={len(report['missing_required_files'])} "
         f"corrupt={len(report['corrupt_artifacts'])}"
+        + "".join(f"\nclock warning: {warning}" for warning in report["clock_warnings"])
     )

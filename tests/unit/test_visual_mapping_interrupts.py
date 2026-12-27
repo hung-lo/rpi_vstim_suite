@@ -119,6 +119,9 @@ def test_stop_signal_keeps_the_stimuli_already_shown(
     assert all(item["planned_onset_frame"] < shown for item in starts)
     assert all(item["actual_first_kms_monotonic_ns"] for item in starts)
     assert read_json(result, "final_status.json")["status"] == "INTERRUPTED"
+    # An interrupted session still says whether its UTC times match the IRIG clock.
+    assert [item["event"] for item in records][-2:] == ["CLOCK_CHECK", "SESSION_END"]
+    assert abs(read_json(result, "clock_status.json")["end"]["utc_error_ns"]) < 1_000_000
     trace = read_json(result, "kms_timing_trace.json")
     assert trace["aborted"] is True
     assert trace["completed_frame_count"] == shown
@@ -148,6 +151,11 @@ def test_display_failure_records_only_what_was_shown(
         for row in rows:
             was_shown = int(row["first_nominal_display_refresh_index"]) < fail_at
             assert bool(row["first_kms_callback_monotonic_ns"]) == was_shown
+            assert bool(row["first_kms_utc_ns"]) == was_shown
+        # The table and the event log give the same time for the start of a sweep.
+        onsets = [item["utc_ns"] for item in records if item["event"] == "STIMULUS_PRESENTATION_START"]
+        first = [row["first_kms_utc_ns"] for row in rows if row["source_frame_index"] == "0"]
+        assert [int(value) for value in first if value] == onsets
 
 
 @pytest.mark.parametrize(

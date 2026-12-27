@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import csv
 import json
-import sys
 import time
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator
@@ -24,8 +23,10 @@ from threading import Event, Thread
 from typing import Any
 
 from rpi_vstim.camera.session import SessionCameras
+from rpi_vstim.core.clock_check import ClockCheck
 from rpi_vstim.core.config import Config, ConfigError
 from rpi_vstim.core.interrupts import defer_session_signals, session_signals
+from rpi_vstim.core.messages import operator_messages
 from rpi_vstim.core.preflight import PreflightReport
 from rpi_vstim.core.session import atomic_write_json, new_session
 from rpi_vstim.core.terminal_keys import TerminalKeys
@@ -313,7 +314,7 @@ class BehaviorSession:
         self.protocol = protocol
         self.version = version
         self.lick_channel = lick_channel
-        self.say = say or (lambda text: print(text, file=sys.stderr, flush=True))
+        self.say = operator_messages(say)
         self.phase = "SETUP"
         self.status = "FAILED"
         self.error: str | None = None
@@ -485,6 +486,7 @@ class BehaviorSession:
         options, config = self.options, self.config
         self.record("SESSION_START", protocol=self.protocol, seed=options.seed, dry_run=options.dry)
         self.record("CLOCK_SYNC", self.clock.reference_monotonic_ns, **self.clock.sync_fields())
+        self._clock_check.start()
         self.output.write_plan(plan)
         self.output.write_preflight_report(
             PreflightReport(
@@ -544,6 +546,9 @@ class BehaviorSession:
         )
         self.output.write_initial_outputs()
         self.clock = SessionClock.start(options.session_id)
+        self._clock_check = ClockCheck(
+            self.clock, self.root, simulated=options.simulate, say=self.say
+        )
         self._stream = UnifiedEventStream(
             self.root / "events.jsonl",
             session_id=options.session_id,
@@ -633,10 +638,12 @@ class BehaviorSession:
 
     def _save(self, report: Callable[[BehaviorSession], dict[str, Any]]) -> dict[str, Any]:
         written = self._step("session files", lambda: report(self)) or {}
+        assert self._stream is not None
+        emit = self._stream.emit_reliable
+        self._step("clock check", lambda: self._clock_check.finish(emit))
         self.record("SESSION_END", status=self.status, error=self.error)
         self._step("telemetry", lambda: self.publish("lifecycle", status=self.status))
         self._step("telemetry", self._telemetry.close)
-        assert self._stream is not None
         diagnostics = self._step("event log", self._stream.close) or self._stream.diagnostics()
         if diagnostics["dropped_count"] or diagnostics["error_count"]:
             self.cleanup_errors.append("the event log dropped or failed to write events")

@@ -105,7 +105,7 @@ The names and columns follow the older rigs, so existing analysis can read them.
 frame. Differences from the older rigs:
 
 - `stim_request` is the time at which the display hardware reported the image, not the time
-  at which software asked for it. Reward and suction are timed from it. A photodiode is still
-  needed to know when the light changed.
+  at which software asked for it. Reward and suction are timed from it. The recorded
+  [photodiode](timing.md#aligning-with-other-recordings) gives the time of the light itself.
 - One drop is one valve opening, so there are no `pulse` events.
 - Columns about the older two-part image playback are empty.

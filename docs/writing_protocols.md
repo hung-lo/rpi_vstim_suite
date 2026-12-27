@@ -40,6 +40,6 @@ reports, never from when a frame was sent.
 The new visual-mapping runners demonstrate pre-rendered, checksum-validated
 frame caches on the existing KMS/session/camera/event services. See [drifting
 gratings](drifting_gratings.md) and [retinotopy](retinotopy.md) for configuration,
-session artifacts, and short Pi smoke commands. They do not claim physical
-visual-onset calibration; use the retained KMS trace and photodiode validation
-when interpreting onset timing.
+session artifacts, and short Pi smoke commands. For exact onsets, use the recorded
+photodiode as described in [timing](timing.md#aligning-with-other-recordings). A new
+session type should run `core.clock_check.ClockCheck` when it starts and ends.

@@ -10,6 +10,7 @@ from threading import Timer
 import pytest
 from PIL import Image
 
+from rpi_vstim.core import clock_check
 from rpi_vstim.core.config import Config, DisplayConfig
 from rpi_vstim.core.natural_image_demo import run_natural_image_demo
 from rpi_vstim.display import native_probe
@@ -162,6 +163,35 @@ def test_stop_signal_finalizes_the_session_with_onsets(
     )
     assert display["aborted"] is True
     assert display["completed_frame_count"] == shown
+
+
+def test_a_warning_after_a_dropped_connection_does_not_stop_saving(
+    tmp_path, fake_kms, fake_display_probe, monkeypatch
+):
+    class LostTerminal:
+        def write(self, _text):
+            raise OSError(5, "Input/output error")
+
+        flush = write
+
+    running = iter([True, False])
+    monkeypatch.setattr(clock_check, "chrony_state", lambda: {"synchronized": True})
+    monkeypatch.setattr(
+        clock_check,
+        "irig_state",
+        lambda: {"running": next(running), "running_since_monotonic_ns": 1},
+    )
+    monkeypatch.setattr("sys.stderr", LostTerminal())
+    monkeypatch.setenv("FAKE_KMS_STOP_AT", f"25:{int(signal.SIGHUP)}")
+    result = run_natural_image_demo(
+        demo_config(tmp_path), mouse_id="m", session_id="dropped", native_binary=fake_kms
+    )
+    assert result.status == "INTERRUPTED"
+    *_, check, end = read_events(result)
+    assert (check["event"], end["event"]) == ("CLOCK_CHECK", "SESSION_END")
+    assert "no time code" in check["warnings"][0]
+    final = json.loads((result.session_root / "final_status.json").read_text(encoding="utf-8"))
+    assert final["status"] == "INTERRUPTED"
 
 
 @pytest.mark.parametrize(

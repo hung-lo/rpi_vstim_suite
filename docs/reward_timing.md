@@ -9,8 +9,8 @@ default.
 Water and suction are scheduled from the time of the image's first frame, as reported by the
 display hardware. The valve process runs apart from the display and opens the valve at that
 deadline, or not at all if it is more than `max_reward_lateness_ms` late (50 ms by default).
-These are software times: the physical onset of light and water still needs a photodiode and
-a measurement at the spout.
+These are software times. The recorded photodiode gives the physical onset of the light; the
+onset of water still needs a measurement at the spout.
 
 ## Unified delivery semantics
 

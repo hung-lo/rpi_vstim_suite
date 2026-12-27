@@ -6,8 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from rpi_vstim.cli import main
+from rpi_vstim.cli import _format_inspection, main
 from rpi_vstim.core.config import ConfigError, config_from_mapping, load_config
+from rpi_vstim.core.session import inspect_session
 from rpi_vstim.doctor import inspect_machine
 from rpi_vstim.session import new_session
 
@@ -106,3 +107,23 @@ def test_examples_run_with_fake_services(tmp_path, monkeypatch):
         module.main()
     assert (tmp_path / "minimal-session/final_status.json").is_file()
     assert (tmp_path / "minimal-session/camera_manifest.json").is_file()
+
+
+def test_doctor_looks_for_the_real_irig_service(monkeypatch):
+    def command(*args):
+        if args[0] == "systemctl" and "irig-sender" in " ".join(args):
+            return "active" if args[1] == "is-active" else "irig-sender.service enabled"
+        return "Leap status : Normal\nStratum : 2" if args[0] == "chronyc" else ""
+
+    monkeypatch.setattr("rpi_vstim.doctor._command", command)
+    report = inspect_machine(load_config())
+    assert report["neurokairos"] == {"installed": True, "active": True}
+    assert report["system_clock"]["synchronized"] is True
+
+
+def test_session_report_shows_clock_warnings(tmp_path):
+    (tmp_path / "clock_status.json").write_text(
+        '{"schema_version": 1, "warnings": ["the system clock jumped"]}', encoding="utf-8"
+    )
+    report = inspect_session(tmp_path)
+    assert "clock warning: the system clock jumped" in _format_inspection(report)

@@ -151,9 +151,10 @@ def conditioning(tmp_path):
             settings,
             RunOptions(**options),
             cohort_root=tmp_path / "mice",
-            say=messages.append,
+            say=lambda text: run.say(text),
         )
 
+    run.say = messages.append
     run.store = CohortStore(tmp_path / "mice", assets.glob("*.png"))
     run.messages = messages
     return run
@@ -242,6 +243,20 @@ def test_an_interrupted_session_is_saved_but_does_not_count(
     assert conditioning.store.load("m1").state["completed_session_count"] == 0
     assert "does not count for mouse m1" in conditioning.messages[-1]
     assert level_at_end(gpio, 19) == level_at_end(gpio, 25) == 0
+
+
+@pytest.mark.usefixtures("short_protocol", "gpio")
+def test_a_lost_terminal_does_not_cost_the_mouse_its_session(conditioning, real_time_kms):
+    def lost(_text):
+        raise OSError(5, "Input/output error")
+
+    conditioning.say = lost
+    result = conditioning(
+        replace(FAST, new_mouse=True), experimental=True, native_binary=real_time_kms
+    )
+    assert result.ok, result.error
+    assert result.report["qc_pass"]
+    assert conditioning.store.load("m1").state["completed_session_count"] == 1
 
 
 class Cameras:
