@@ -15,8 +15,6 @@ from rpi_vstim.protocols.reward_conditioning import (
     build_plan,
     build_reward_outcomes,
     ALL_ROLES,
-    HIGH_ROLES,
-    MEDIUM_ROLES,
 )
 
 

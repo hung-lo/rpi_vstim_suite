@@ -880,7 +880,8 @@ static int wait_for_flip(KmsState *state, FlipState *flips) {
     drmEventContext context = {0};
     context.version = DRM_EVENT_CONTEXT_VERSION;
     context.page_flip_handler = page_flip_handler;
-    while (flips->pending && !stop_requested) {
+    /* A stop request waits for the submitted flip, so its timestamp is kept. */
+    while (flips->pending) {
         int result = poll(&pollfd, 1, POLL_TIMEOUT_MS);
         if (result == 0) {
             flips->missed++;
@@ -902,7 +903,6 @@ static int wait_for_flip(KmsState *state, FlipState *flips) {
         }
     }
     if (stop_requested) {
-        flips->missed++;
         fprintf(stderr, "page-flip run interrupted\n");
         return -1;
     }
@@ -1155,7 +1155,8 @@ static void print_result(
         printf("  \"access\": {\"device_opened\": true, \"resources_enumerated\": true, "
                "\"connector_resolved\": true, \"mode_compatible\": true, "
                "\"crtc_resolved\": true, \"primary_plane_compatible\": true, "
-               "\"modeset_authority\": \"acquired\", \"page_flips\": \"completed\"},\n");
+               "\"modeset_authority\": \"acquired\", \"page_flips\": \"%s\"},\n",
+               aborted ? "aborted" : "completed");
         printf("  \"nominal_refresh_hz\": %.9g,\n  \"timing_source\": ",
                mode_refresh(&state->mode));
         json_string(timing_source);
@@ -1464,7 +1465,6 @@ int main(int argc, char **argv) {
     DumbBuffer buffers[2] = {0};
     DrmLease lease = {.fd = -1, .state = DRM_LEASE_FAILED};
     bool restored = false;
-    bool aborted = false;
     int exit_code = 1;
     install_signal_handlers();
     interval_stats_init(&flips.kernel_intervals);
@@ -1616,17 +1616,18 @@ int main(int argc, char **argv) {
         goto cleanup;
     }
     restored = true;
-    print_result(&options, &state, &flips, restored, aborted);
+    print_result(&options, &state, &flips, restored, false);
     exit_code = 0;
 
 cleanup:
-    if (stop_requested) {
-        aborted = true;
-    }
     if (state.modeset_active) {
         if (restore_crtc(&state) == 0) {
             restored = true;
         }
+    }
+    if (exit_code != 0 && options.json && flips.completed > 0) {
+        /* The frames shown before a stop or failure still need their timestamps. */
+        print_result(&options, &state, &flips, restored, true);
     }
     destroy_dumb_buffer(&state, &buffers[1]);
     destroy_dumb_buffer(&state, &buffers[0]);

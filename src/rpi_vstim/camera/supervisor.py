@@ -509,7 +509,13 @@ class _CameraWorker:
         self.status.start_utc_ns = utc_ns()
         self.status.start_monotonic_ns = monotonic_ns()
         try:
-            kwargs: dict[str, Any] = {"stdout": subprocess.DEVNULL, "stderr": subprocess.PIPE}
+            kwargs: dict[str, Any] = {
+                "stdin": subprocess.DEVNULL,
+                "stdout": subprocess.DEVNULL,
+                "stderr": subprocess.PIPE,
+                # A terminal Ctrl-C must not stop the camera before the supervisor does.
+                "process_group": 0,
+            }
             if self.spec.child_environment is not None:
                 kwargs["env"] = self.spec.child_environment
             self.process = self._popen_factory(self.spec.command, **kwargs)
@@ -755,16 +761,17 @@ class _CameraWorker:
         self._stderr_thread.start()
 
     def _capture_stderr(self, stream: Any) -> None:
-        remaining = self.spec.max_diagnostic_bytes
-        while remaining > 0:
-            chunk = stream.read(min(4096, remaining))
-            if not chunk:
-                return
+        # Keep reading to the end: a full pipe would block the camera. Only the
+        # latest max_diagnostic_bytes are kept.
+        while chunk := stream.read(4096):
             if isinstance(chunk, str):
                 chunk = chunk.encode(errors="replace")
             self._stderr_chunks.append(bytes(chunk))
             self._stderr_bytes += len(chunk)
-            remaining -= len(chunk)
+            while (
+                self._stderr_bytes - len(self._stderr_chunks[0]) >= self.spec.max_diagnostic_bytes
+            ):
+                self._stderr_bytes -= len(self._stderr_chunks.popleft())
 
     def _write_diagnostic(self) -> None:
         if self._stderr_thread is not None:
@@ -815,6 +822,19 @@ class LocalCameraSupervisor:
         for _spec, output in outputs:
             if not output.resolve().is_relative_to(session_root_resolved):
                 raise CameraStartupError(f"camera output path escapes session directory: {output}")
+        try:
+            self._start_workers(outputs)
+        except CameraStartupError:
+            raise
+        except BaseException:
+            # The caller has no running supervisor to stop yet, so leave no camera behind.
+            self.stop()
+            raise
+        self._active = True
+        self._write_manifest()
+
+    def _start_workers(self, outputs: tuple[tuple[CameraCaptureSpec, Path], ...]) -> None:
+        assert self.session_root is not None
         started: list[_CameraWorker] = []
         for spec, output in outputs:
             diagnostic = output.with_name("stderr.log")
@@ -839,8 +859,6 @@ class LocalCameraSupervisor:
                     self._write_manifest()
                     self._active = False
                     raise
-        self._active = True
-        self._write_manifest()
 
     def poll(self) -> tuple[CameraWorkerStatus, ...]:
         return tuple(worker.poll() for worker in self._workers.values())
