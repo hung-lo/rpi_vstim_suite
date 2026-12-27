@@ -35,12 +35,12 @@ def test_storage_preflight_fails_closed_for_unmounted_production_root(tmp_path):
 
 
 def test_storage_preflight_rejects_insufficient_estimated_space(tmp_path):
-    free = shutil.disk_usage(tmp_path).free
+    # Real free space changes between two reads, so ask for more than any disk holds.
     result = preflight_storage(
         tmp_path,
         require_mount=False,
         allow_test_path=True,
-        estimated_required_bytes=free + 1,
+        estimated_required_bytes=shutil.disk_usage(tmp_path).total + 1,
     )
     assert not result.passed
     assert result.status == "failed:estimated_required_bytes"

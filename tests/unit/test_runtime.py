@@ -154,13 +154,17 @@ def test_session_composes_one_reward_owner_for_task_and_remote_bait(tmp_path):
         ),
     )
 
-    class SlowDisplay(FakeDisplayBackend):
+    baits_delivered = threading.Event()
+
+    class WaitingDisplay(FakeDisplayBackend):
+        """Hold the task reward back, because a bait during a reward is rejected."""
+
         def present_color(self, rgb, *, frames):
-            time.sleep(0.05)
+            baits_delivered.wait(timeout=3)
             return super().present_color(rgb, frames=frames)
 
     services = build_simulated_services(config)
-    services.display = SlowDisplay()
+    services.display = WaitingDisplay()
     result_holder = {}
     def run_session():
         try:
@@ -190,6 +194,11 @@ def test_session_composes_one_reward_owner_for_task_and_remote_bait(tmp_path):
     assert live_controls.submit_terminal_key("B")
     time.sleep(0.01)
     response = send_manual_bait(config.paths.operator_control_socket)
+    deadline = time.monotonic() + 3
+    transitions = live_controls._arbiter.controller._backend.transitions
+    while len(transitions) < 4 and time.monotonic() < deadline:
+        time.sleep(0.005)
+    baits_delivered.set()
     thread.join(timeout=5)
 
     assert not thread.is_alive()

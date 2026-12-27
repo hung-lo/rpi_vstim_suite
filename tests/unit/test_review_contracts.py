@@ -3,7 +3,7 @@ import json
 import pytest
 
 from rpi_vstim.core.config import config_from_mapping
-from rpi_vstim.core.lifecycle import LifecycleState, RuntimeServices
+from rpi_vstim.core.lifecycle import LifecycleState
 from rpi_vstim.core.plan import PlannedEvent, SessionPlan
 from rpi_vstim.core.runtime import build_simulated_services, run_simulated_session
 from rpi_vstim.core.session import SessionOutput
