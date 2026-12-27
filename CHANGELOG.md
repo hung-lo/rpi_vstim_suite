@@ -5,6 +5,8 @@
 - Every session now checks when it starts and ends whether its UTC times still match the
   system clock, which also times the IRIG signal, and whether the clock was synchronized
   and the IRIG sender was running. See `clock_status.json` and `docs/timing.md`.
+- A dropped SSH connection can no longer spoil a session while it is being saved: messages
+  that cannot be shown are skipped.
 - `retinotopy_frame_plan.csv` has the UTC time of every bar position (`first_kms_utc_ns`).
 - `rpi-vstim doctor` looks for the IRIG sender under its real name, `irig-sender`, and
   shows whether the system clock is synchronized.

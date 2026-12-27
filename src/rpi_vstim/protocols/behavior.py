@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import csv
 import json
-import sys
 import time
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator
@@ -27,6 +26,7 @@ from rpi_vstim.camera.session import SessionCameras
 from rpi_vstim.core.clock_check import ClockCheck
 from rpi_vstim.core.config import Config, ConfigError
 from rpi_vstim.core.interrupts import defer_session_signals, session_signals
+from rpi_vstim.core.messages import operator_messages
 from rpi_vstim.core.preflight import PreflightReport
 from rpi_vstim.core.session import atomic_write_json, new_session
 from rpi_vstim.core.terminal_keys import TerminalKeys
@@ -314,7 +314,7 @@ class BehaviorSession:
         self.protocol = protocol
         self.version = version
         self.lick_channel = lick_channel
-        self.say = say or (lambda text: print(text, file=sys.stderr, flush=True))
+        self.say = operator_messages(say)
         self.phase = "SETUP"
         self.status = "FAILED"
         self.error: str | None = None

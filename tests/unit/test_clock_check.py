@@ -145,6 +145,18 @@ def test_a_status_file_that_cannot_be_saved_does_not_stop_the_session(checker, t
     assert all("was not saved" in text for text in said) and said
 
 
+def test_a_lost_terminal_or_event_log_does_not_stop_the_session(checker, tmp_path):
+    def lost(*_args, **_fields):
+        raise OSError(5, "Input/output error")
+
+    check, _said = checker(answers(active="failed"))
+    check = ClockCheck(check.clock, tmp_path, simulated=False, say=lost)
+    check.start()
+    check.finish(lost)
+    status = json.loads((tmp_path / "clock_status.json").read_text())
+    assert "no time code" in status["warnings"][0]
+
+
 @pytest.mark.skipif(not Path("/run/systemd/system").is_dir(), reason="needs systemd")
 def test_the_real_service_manager_is_understood(monkeypatch):
     monkeypatch.setattr(clock_check, "IRIG_SERVICE", "no-such-service")

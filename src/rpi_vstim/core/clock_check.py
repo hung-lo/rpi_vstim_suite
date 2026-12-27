@@ -10,11 +10,11 @@ from __future__ import annotations
 
 import os
 import subprocess
-import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from .messages import operator_messages
 from .session import atomic_write_json
 from .timestamps import clock_pair
 from .unified_events import SessionClock
@@ -31,6 +31,7 @@ def _command(*args: str) -> str:
             args,
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=3,
             check=False,
             stdin=subprocess.DEVNULL,
@@ -108,7 +109,7 @@ class ClockCheck:
         self.simulated = simulated
         self.states: dict[str, dict[str, Any]] = {}
         self.warnings: list[str] = []
-        self._say = say or (lambda text: print(text, file=sys.stderr, flush=True))
+        self._say = operator_messages(say)
 
     def start(self) -> None:
         self._check("start")
@@ -116,13 +117,16 @@ class ClockCheck:
     def finish(self, emit: Callable[..., Any]) -> None:
         """Check again and log the result as `CLOCK_CHECK`. Call it before closing the log."""
         state = self._check("end")
-        emit(
-            "CLOCK_CHECK",
-            utc_error_ns=state["utc_error_ns"],
-            clock_synchronized=state.get("chrony", {}).get("synchronized"),
-            irig_running=state.get("irig", {}).get("running"),
-            warnings=list(self.warnings),
-        )
+        try:
+            emit(
+                "CLOCK_CHECK",
+                utc_error_ns=state["utc_error_ns"],
+                clock_synchronized=state.get("chrony", {}).get("synchronized"),
+                irig_running=state.get("irig", {}).get("running"),
+                warnings=list(self.warnings),
+            )
+        except Exception as exc:  # noqa: BLE001 — the session must still be saved
+            self._warn(f"the result is not in the event log: {exc}")
 
     def label(self, part: str) -> str:
         """One word about `irig` or `chrony` at the start, for a status display."""
@@ -132,6 +136,9 @@ class ClockCheck:
         good, bad = {"irig": ("running", "not_running"), "chrony": ("synchronized", "not_synchronized")}[part]
         value = state["running" if part == "irig" else "synchronized"]
         return "unknown" if value is None else good if value else bad
+
+    def _warn(self, text: str) -> None:
+        self._say(f"clock warning: {text}")
 
     def _check(self, when: str) -> dict[str, Any]:
         utc_ns, monotonic_ns = clock_pair()
@@ -146,7 +153,7 @@ class ClockCheck:
         for warning in self._problems(when, state):
             if warning not in self.warnings:
                 self.warnings.append(warning)
-                self._say(f"clock warning: {warning}")
+                self._warn(warning)
         try:
             atomic_write_json(
                 self.path,
@@ -159,7 +166,7 @@ class ClockCheck:
                 },
             )
         except OSError as exc:
-            self._say(f"clock warning: {self.path.name} was not saved: {exc}")
+            self._warn(f"{self.path.name} was not saved: {exc}")
         return state
 
     def _problems(self, when: str, state: dict[str, Any]) -> list[str]:
