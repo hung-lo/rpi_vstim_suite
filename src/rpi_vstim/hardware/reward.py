@@ -557,7 +557,7 @@ class RewardArbiter:
             controller,
             task_resolution=task_resolution,
             manual_resolution=manual_resolution,
-            accounting=WaterAccounting(config.operator_controls.max_manual_bait_water_ul),
+            accounting=WaterAccounting.from_config(config),
         )
 
     @property
@@ -576,9 +576,17 @@ class RewardArbiter:
     ) -> RewardDelivery:
         if self.task_resolution is None:
             raise RewardConfigurationError("task reward is not configured for this session")
+        volume = self.task_resolution.target_volume_ul
         with self._lock:
+            if self.accounting is not None:
+                if volume is not None:
+                    self.accounting.reserve_task_reward(volume)
+                elif self.accounting.max_session_water_ul is not None:
+                    raise RewardConfigurationError(
+                        "a session water limit requires a calibrated reward volume"
+                    )
             try:
-                delivery = self.controller.deliver(
+                return self.controller.deliver(
                     command_id=command_id,
                     session_id=session_id,
                     trial_id=trial_id,
@@ -588,16 +596,9 @@ class RewardArbiter:
                     resolution=self.task_resolution,
                 )
             except RewardDeliveryError as exc:
-                if (
-                    self.accounting is not None
-                    and self.task_resolution.target_volume_ul is not None
-                    and exc.activation_started
-                ):
-                    self.accounting.record_task_reward(self.task_resolution.target_volume_ul)
+                if self.accounting is not None and volume is not None and not exc.activation_started:
+                    self.accounting.rollback_task_reward(volume)
                 raise
-            if self.accounting is not None and self.task_resolution.target_volume_ul is not None:
-                self.accounting.record_task_reward(self.task_resolution.target_volume_ul)
-            return delivery
 
     def deliver_manual(
         self,

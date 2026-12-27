@@ -1,9 +1,15 @@
+# Settings for `rpi-vstim reward-conditioning run`. Copy the ones you need into a rig
+# profile. Give the mouse and its phase on the command line, not here.
 [protocol]
 name = "reward-conditioning"
-version = "software-groundwork"
-mode = "simulation-only"
+version = "1"
+
+[protocol.parameters]
 blocks = 10
-mouse_id = "simulation-mouse"
-phase = "acquisition"
-trial_frames = 90
-reward_boundary_frames = 60
+image_s = 1.5
+reward_delay_s = 1.0
+suction_delay_s = 3.5
+iti_min_s = 3.0
+iti_max_s = 4.5
+pre_gray_s = 300.0
+post_gray_s = 300.0

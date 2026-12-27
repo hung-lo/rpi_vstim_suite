@@ -23,6 +23,10 @@ class ConfigError(ValueError):
     """Raised for invalid or unsafe configuration."""
 
 
+MAX_REWARD_OPEN_MS = 1000.0
+MAX_SUCTION_OPEN_MS = 2000.0
+MAX_TTL_PULSE_MS = 1000.0
+
 _LEGACY_REWARD_FIELDS = {
     "reward_num_pulses",
     "reward_pulse_count",
@@ -104,12 +108,17 @@ class HardwareConfig:
     reward_open_duration_ms: float | None = None
     reward_target_ul: float | None = None
     reward_calibration_profile: Path | None = None
+    suction_duration_ms: float | None = None
+    max_session_water_ul: float | None = None
     lick_pin_bcm: int = 26
     lick_right_pin_bcm: int = 27
     lick_center_pin_bcm: int = LICK_CENTER_GPIO_BCM
     lick_idle_level: int = 0
     lick_active_level: int = 1
     ttl_pin_bcm: int | None = None
+    ttl_initial_level: int = 0
+    ttl_active_level: int = 1
+    ttl_pulse_ms: float = 5.0
     sound_trigger_1_pin_bcm: int = -1
     sound_trigger_2_pin_bcm: int = -1
     release_stable_ms: int = RELEASE_STABLE_MS
@@ -123,6 +132,16 @@ class HardwareConfig:
             raise ConfigError("reward GPIO is unassigned")
         if role in {"vacuum", "suction"} and self.suction_pin_bcm == -1:
             raise ConfigError("vacuum GPIO is unassigned")
+        if role == "ttl":
+            if self.ttl_pin_bcm in (None, -1):
+                raise ConfigError("TTL output GPIO is unassigned")
+            return OutputLineConfig(
+                "ttl",
+                self.chip,
+                self.ttl_pin_bcm,
+                self.ttl_initial_level,
+                self.ttl_active_level,
+            )
         if role == "reward":
             return OutputLineConfig(
                 "reward_left",
@@ -291,6 +310,8 @@ class Config:
         for name, level in {
             "reward_initial_level": self.hardware.reward_initial_level,
             "suction_initial_level": self.hardware.suction_initial_level,
+            "ttl_initial_level": self.hardware.ttl_initial_level,
+            "ttl_active_level": self.hardware.ttl_active_level,
         }.items():
             if type(level) is not int or level not in (0, 1):
                 raise ConfigError(f"{name} must be electrical LOW (0) or HIGH (1)")
@@ -300,6 +321,20 @@ class Config:
         }.items():
             if level is not None and (type(level) is not int or level not in (0, 1)):
                 raise ConfigError(f"{name} must be 0, 1, or unset")
+        if self.hardware.ttl_initial_level == self.hardware.ttl_active_level:
+            raise ConfigError("ttl_initial_level and ttl_active_level must differ")
+        for name, value, maximum in (
+            ("reward_open_duration_ms", self.hardware.reward_open_duration_ms, MAX_REWARD_OPEN_MS),
+            ("suction_duration_ms", self.hardware.suction_duration_ms, MAX_SUCTION_OPEN_MS),
+            ("ttl_pulse_ms", self.hardware.ttl_pulse_ms, MAX_TTL_PULSE_MS),
+            ("max_session_water_ul", self.hardware.max_session_water_ul, math.inf),
+        ):
+            if value is None:
+                continue
+            if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+                raise ConfigError(f"{name} must be finite and positive")
+            if value > maximum:
+                raise ConfigError(f"{name} must not exceed {maximum:g} ms")
         if (self.hardware.lick_idle_level, self.hardware.lick_active_level) != (0, 1):
             raise ConfigError("lick inputs must be configured idle LOW (0) and active HIGH (1)")
         assigned_pins = [pin for pin in pins.values() if pin != -1]
@@ -367,12 +402,6 @@ class Config:
             raise ConfigError("max_manual_bait_water_ul must be finite and positive")
         if type(controls.bait_auto_suction) is not bool:
             raise ConfigError("bait_auto_suction must be true or false")
-        if self.hardware.reward_open_duration_ms is not None and (
-            type(self.hardware.reward_open_duration_ms) not in (int, float)
-            or not math.isfinite(self.hardware.reward_open_duration_ms)
-            or self.hardware.reward_open_duration_ms <= 0
-        ):
-            raise ConfigError("reward_open_duration_ms must be finite and positive")
         if self.hardware.reward_target_ul is not None and (
             type(self.hardware.reward_target_ul) not in (int, float)
             or not math.isfinite(self.hardware.reward_target_ul)

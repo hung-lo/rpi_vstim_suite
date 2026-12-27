@@ -4,6 +4,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from behavior_rig import FAKE_LGPIO
 
 FAKE_KMS_STREAM = Path(__file__).parents[1] / "fixtures" / "fake_kms_stream.py"
 
@@ -47,3 +48,13 @@ def fake_display_probe(monkeypatch):
             }
         },
     )
+
+
+@pytest.fixture
+def gpio(tmp_path, monkeypatch):
+    """Log of the output lines switched through a stand-in for the GPIO library."""
+    log = tmp_path / "gpio.log"
+    log.touch()
+    monkeypatch.setenv("FAKE_LGPIO_LOG", str(log))
+    monkeypatch.syspath_prepend(str(FAKE_LGPIO))
+    return log

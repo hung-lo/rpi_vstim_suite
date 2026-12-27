@@ -4,6 +4,7 @@ from dataclasses import replace
 import pytest
 
 from rpi_vstim.core.config import Config
+from rpi_vstim.core.provenance import resolve_source_commit
 from rpi_vstim.core.session import new_session
 
 
@@ -61,3 +62,12 @@ def test_session_id_cannot_escape_output_root(tmp_path):
     config = replace(Config(), paths=replace(Config().paths, output_root=tmp_path))
     with pytest.raises(ValueError, match="unsupported"):
         new_session(config, session_id="../not-a-session")
+
+
+def test_a_release_without_git_history_knows_its_commit(tmp_path, monkeypatch):
+    monkeypatch.delenv("RPI_VSTIM_SOURCE_COMMIT", raising=False)
+    module = tmp_path / "src/rpi_vstim/core/provenance.py"
+    monkeypatch.setattr("rpi_vstim.core.provenance.__file__", str(module))
+    assert resolve_source_commit() == "unknown"
+    (tmp_path / ".source-commit").write_text("abc123\n")
+    assert resolve_source_commit() == "abc123"

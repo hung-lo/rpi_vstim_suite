@@ -430,4 +430,5 @@ def test_session_persists_task_and_operator_water_accounting(tmp_path):
         "operator_bait_water_ul": 3.0,
         "total_delivered_water_ul": 4.0,
         "max_manual_bait_water_ul": None,
+        "max_session_water_ul": None,
     }

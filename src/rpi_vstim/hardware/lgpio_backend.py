@@ -42,9 +42,9 @@ class OutputPulse:
 
 
 class LgpioBackend:
-    """Config-driven, fail-closed owner for the candidate reward/vacuum lines."""
+    """Config-driven, fail-closed owner of the reward, vacuum, and TTL output lines."""
 
-    _allowed_roles = frozenset({"reward", "vacuum"})
+    _allowed_roles = frozenset({"reward", "vacuum", "ttl"})
 
     def __init__(
         self,
@@ -60,7 +60,7 @@ class LgpioBackend:
         if not normalized or len(set(normalized)) != len(normalized):
             raise ValueError("GPIO output roles must be unique and non-empty")
         if any(role not in self._allowed_roles for role in normalized):
-            raise ValueError("only reward and vacuum GPIO outputs are supported")
+            raise ValueError("only reward, vacuum, and ttl GPIO outputs are supported")
         self._hardware_config = hardware_config
         self._roles = normalized
         self._api = api

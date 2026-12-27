@@ -28,6 +28,7 @@ env/
 *.pem
 *.key
 config/local.*
+.source-commit
 config/rigs/*_local.toml
 config/rigs/*_local.yaml
 config/rigs/*_local.json

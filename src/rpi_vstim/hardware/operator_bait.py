@@ -301,9 +301,7 @@ class ManualBaitService:
             ),
             session_id=session_id,
             event_sink=event_sink,
-            water_accounting=water_accounting or WaterAccounting(
-                controls.max_manual_bait_water_ul
-            ),
+            water_accounting=water_accounting or WaterAccounting.from_config(config),
         )
 
     def handle_request(self, request: ManualBaitRequest) -> RewardDelivery:

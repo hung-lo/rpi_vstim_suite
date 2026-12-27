@@ -3,7 +3,8 @@
 Like the native process, it treats end of input as a normal end. A stop signal ends it
 without a trace, which is what an older native build does, unless FAKE_KMS_FAIL_AT asks
 it to fail on a frame the way a current build does. FAKE_KMS_STOP_AT=<frame>:<signal>
-sends its parent a stop signal once that many frames are shown.
+sends its parent a stop signal once that many frames are shown. FAKE_KMS_HIDE_FLIP=<frame>
+leaves one frame out of the live reports, as when their reader has fallen behind.
 """
 
 import json
@@ -15,6 +16,7 @@ import time
 
 HEADER = struct.Struct("<8sII")
 FRAME_HEADER = struct.Struct("<QQBQ7x")
+LIVE_FLIP = struct.Struct("=QQQ")
 
 
 def main() -> int:
@@ -22,6 +24,9 @@ def main() -> int:
     fail_at = int(os.environ.get("FAKE_KMS_FAIL_AT", "-1"))
     stop_at, stop_signal = map(int, os.environ.get("FAKE_KMS_STOP_AT", "-1:0").split(":"))
     arguments = dict(zip(sys.argv[1:], sys.argv[2:], strict=False))
+    flip_fd = int(arguments.get("--flip-fd", "-1"))
+    hidden_flip = int(os.environ.get("FAKE_KMS_HIDE_FLIP", "-1"))
+    period_s = float(os.environ.get("FAKE_KMS_PERIOD_S", "0.005"))
     source = sys.stdin.buffer
     source.read(HEADER.size)
     flips = []
@@ -32,8 +37,10 @@ def main() -> int:
         if frame_index == fail_at:
             failed = True
             break
-        time.sleep(0.005)
+        time.sleep(period_s)
         now = time.monotonic_ns()
+        if flip_fd >= 0 and frame_index != hidden_flip:
+            os.write(flip_fd, LIVE_FLIP.pack(frame_index, now, now))
         flips.append(
             {
                 "frame_index": frame_index,

@@ -1,7 +1,9 @@
+# Settings for `rpi-vstim spout-training run`. Copy the ones you need into a rig profile.
 [protocol]
 name = "spout-training"
-version = "software-groundwork"
-mode = "simulation-only"
+version = "1"
+
+[protocol.parameters]
 max_rewards = 60
 interval_min_s = 8.0
 interval_max_s = 12.0
