@@ -2,7 +2,8 @@
 
 Like the native process, it treats end of input as a normal end. A stop signal ends it
 without a trace, which is what an older native build does, unless FAKE_KMS_FAIL_AT asks
-it to fail on a frame the way a current build does.
+it to fail on a frame the way a current build does. FAKE_KMS_STOP_AT=<frame>:<signal>
+sends its parent a stop signal once that many frames are shown.
 """
 
 import json
@@ -19,6 +20,7 @@ FRAME_HEADER = struct.Struct("<QQBQ7x")
 def main() -> int:
     signal.signal(signal.SIGINT, lambda *_: os._exit(1))
     fail_at = int(os.environ.get("FAKE_KMS_FAIL_AT", "-1"))
+    stop_at, stop_signal = map(int, os.environ.get("FAKE_KMS_STOP_AT", "-1:0").split(":"))
     arguments = dict(zip(sys.argv[1:], sys.argv[2:], strict=False))
     source = sys.stdin.buffer
     source.read(HEADER.size)
@@ -42,6 +44,8 @@ def main() -> int:
                 "callback_realtime_ns": time.time_ns(),
             }
         )
+        if len(flips) == stop_at:
+            os.kill(os.getppid(), stop_signal)
     if header and not failed:
         print("stream ended inside a frame header", file=sys.stderr)
         return 1

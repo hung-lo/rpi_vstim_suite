@@ -3,11 +3,9 @@
 # ruff: noqa: E402 - the project imports below need the optional packages checked first.
 import csv
 import json
-import os
 import signal
 import time
 from dataclasses import replace
-from threading import Timer
 
 import pytest
 
@@ -104,12 +102,13 @@ def read_json(result, name):
 
 @pytest.mark.parametrize("protocol", ["drifting-gratings", "retinotopy"])
 @pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
-def test_stop_signal_keeps_the_stimuli_already_shown(tmp_path, fake_kms, protocol, signum):
-    timer = Timer(2.0, os.kill, (os.getpid(), signum))
-    timer.start()
+def test_stop_signal_keeps_the_stimuli_already_shown(
+    tmp_path, fake_kms, monkeypatch, protocol, signum
+):
+    # Frame 85 is inside the second stimulus.
+    monkeypatch.setenv("FAKE_KMS_STOP_AT", f"85:{int(signum)}")
     # The final gray outlasts the test, so the signal always lands during the sequence.
     result = run(tmp_path, fake_kms, protocol, final_gray_s=30.0)
-    timer.join()
     assert result.status == "INTERRUPTED"
     records = read_events(result)
     interrupted = next(item for item in records if item["event"] == "SESSION_INTERRUPTED")

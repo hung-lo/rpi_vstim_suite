@@ -42,12 +42,11 @@ def send_signal_after(seconds, signum=signal.SIGINT):
 
 # The slow producer leaves the writer waiting on an empty queue when the signal lands.
 @pytest.mark.parametrize("delay_s", [0.0, 0.05])
-def test_interrupt_keeps_the_trace_of_shown_frames(fake_kms, delay_s):
-    timer = send_signal_after(1.0)
+def test_interrupt_keeps_the_trace_of_shown_frames(fake_kms, monkeypatch, delay_s):
+    monkeypatch.setenv("FAKE_KMS_STOP_AT", f"20:{int(signal.SIGINT)}")
     started = time.monotonic()
     with pytest.raises(KeyboardInterrupt) as caught:
         run_native_sequence(DISPLAY, make_frames(2_000, delay_s=delay_s), binary=fake_kms)
-    timer.join()
     assert time.monotonic() - started < 8.0
     payload = caught.value.display_payload
     assert payload["aborted"] is True
@@ -136,13 +135,13 @@ def read_events(result):
 
 @pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])
 def test_stop_signal_finalizes_the_session_with_onsets(
-    tmp_path, fake_kms, fake_display_probe, signum
+    tmp_path, fake_kms, fake_display_probe, monkeypatch, signum
 ):
-    timer = send_signal_after(2.0, signum)
+    # Frame 25 is inside the first image.
+    monkeypatch.setenv("FAKE_KMS_STOP_AT", f"25:{int(signum)}")
     result = run_natural_image_demo(
         demo_config(tmp_path), mouse_id="m", session_id="stopped", native_binary=fake_kms
     )
-    timer.join()
     assert result.status == "INTERRUPTED"
     records = read_events(result)
     names = [record["event"] for record in records]
