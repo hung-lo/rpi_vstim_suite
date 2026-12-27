@@ -95,6 +95,57 @@ rpi-vstim natural-images run \
   --licks --cameras --camera-preview
 ```
 
+Direct CLI runs still begin acquisition immediately. For launch through a local
+supervisor, add `--operator-control`; the engine validates the plan/assets and
+camera identities, then waits in READY before creating a session or starting
+cameras. START begins the normal run. STOP finishes cleanly at a frame boundary;
+ABORT finalizes the session as aborted. The engine owns all hardware and keeps
+running if the monitor disconnects. See the
+[operator-control adapter guide](docs/operator_control_protocol_adapter.md).
+
+### Portable single-screen Pi 5
+
+For a Pi 5 with one HDMI monitor and no cameras or behavior hardware, use the
+display-only profile below. It runs real KMS presentation, saves to the local
+microSD-backed home directory, and does not require `--cameras`, `--licks`, or
+audio options. It is an uncalibrated display test, not an animal-facing visual
+angle or retinotopy setup. See the [portable Pi 5 guide](docs/pi5_portable_single_screen.md)
+for installation, display ownership, timing, and physical validation steps.
+
+First check what the Pi can see:
+
+```bash
+rpi-vstim hardware display-list --json
+```
+
+With one connected HDMI monitor, VStim selects it automatically:
+
+```bash
+rpi-vstim natural-images run \
+  --mouse-id screen-test \
+  --config config/rigs/pi5_single_screen_display_only.example.toml \
+  --output-root ~/rpi_vstim_test_data \
+  --image-count 5
+```
+
+With multiple monitors, a manual terminal run offers a numbered menu. For a
+repeatable or noninteractive run, select the connector explicitly:
+
+```bash
+rpi-vstim natural-images run \
+  --mouse-id screen-test \
+  --config config/rigs/pi5_single_screen_display_only.example.toml \
+  --stimulus-connector HDMI-A-2 \
+  --output-root ~/rpi_vstim_test_data \
+  --image-count 5
+```
+
+The profile requests leased KMS. If the desktop owns the only display, VStim
+will report the ownership conflict and will not stop the desktop. Direct KMS
+is available only by explicitly adding `--display-ownership direct` after the
+desktop has released the display. Do not treat fake-display tests as proof
+that a particular monitor works with physical KMS.
+
 ### Audio-only pilot
 
 Run the safe fake six-trial plan first:
@@ -157,6 +208,12 @@ rpi-vstim run drifting-gratings --simulate \
 The drifting-grating plan is software groundwork only; simulation success is
 not hardware validation.
 
+To exercise the real Natural Images operator-control socket without hardware,
+use `--operator-control --simulate` with
+[`natural_images.operator_simulation.toml`](config/rigs/natural_images.operator_simulation.toml)
+and an explicit temporary `--output-root`. The workflow is documented in the
+[operator-control guide](docs/operator_control_protocol_adapter.md).
+
 ## Configuration and data
 
 Use TOML profiles. `pi5_default.toml` is a hardware-neutral Pi 5 starting
@@ -204,14 +261,46 @@ rig. No reward, vacuum, or airpuff output is activated by the examples. See
 |---|---|
 | Natural images | Real Pi 5 demo runner and integrated validation are available |
 | Audio pilot | Persistent USB playback, audio-only pilot, and opt-in same-session natural-image/audio coexistence are implemented; the coexistence path passed a ~2-minute Pi 5 run |
-| Drifting gratings | Seeded planner and root-level compatibility wrapper exist; not validated through the current Pi KMS runner |
-| Retinotopy | Seeded sweep planner and root-level compatibility wrapper exist; geometry/rendering and current Pi KMS validation remain pending |
+| Drifting gratings | Unified frame rendering, validated cache, preview, seeded plan, and standard session path implemented; software tested; Pi physical validation pending |
+| Retinotopy | Unified moving-bar rendering, validated cache, direction previews, analysis frame plan, and standard session path implemented; software tested; Pi physical validation pending |
 
 Start with [writing a protocol](docs/writing_protocols.md). The intended split
 is reusable session/hardware services beneath protocol-specific planning and
 trial logic. NeuroKairos is external: VStim does not start or stop its sender,
 and never acquires GPIO9. IRIG can support offline timing alignment when it is
 physically recorded by the relevant camera or acquisition system.
+
+Protocol references: [drifting gratings](docs/drifting_gratings.md) and
+[retinotopy](docs/retinotopy.md). The exact frozen migration basis is recorded
+in [the migration audit](docs/visual_mapping_migration_audit.md). The root
+`run_drifting_gratings.py` and `run_retinotopy.py` remain compatibility
+wrappers; use `rpi-vstim drifting-gratings` and `rpi-vstim retinotopy` for the
+supported interface.
+
+### Visual-mapping simulation
+
+The small fake-display profile supports previews, cache checks, and a session
+run without Pi display, camera, GPIO, audio, or production storage:
+
+```bash
+rpi-vstim drifting-gratings preview \
+  --config config/rigs/visual_mapping_simulation.toml \
+  --protocol-config config/protocols/drifting_gratings.smoke.toml \
+  --output /tmp/drifting-gratings.png
+
+rpi-vstim drifting-gratings build-cache \
+  --config config/rigs/visual_mapping_simulation.toml \
+  --protocol-config config/protocols/drifting_gratings.smoke.toml
+
+rpi-vstim drifting-gratings run --simulate \
+  --config config/rigs/visual_mapping_simulation.toml \
+  --protocol-config config/protocols/drifting_gratings.smoke.toml \
+  --output-root /tmp/rpi-vstim-sim
+```
+
+Retinotopy uses the same `preview`, `build-cache`, and `run` progression. A run
+requires a prebuilt cache matching the selected rig and protocol configuration.
+Fake-display completion is software testing, not Pi physical validation.
 
 ## Building additional protocols or task repositories
 
