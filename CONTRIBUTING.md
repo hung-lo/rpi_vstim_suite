@@ -14,6 +14,7 @@ changing a protocol or hardware path:
 
 A specialized task such as Go/NoGo may be developed in a separate repository
 based on the same tested engine concepts; it does not have to be merged here.
-Future compatibility with `rpi_rig_monitor` should use a shared
-operator-control contract. That API is being developed separately and is not
-part of the current `main` branch.
+To be controlled by [`rpi_rig_monitor`](https://github.com/hung-lo/rpi_rig_monitor),
+a task follows the [operator-control contract](docs/operator_control_protocol_adapter.md).
+Changes to that contract or to the telemetry affect both repositories, so check
+them against the monitor too.
