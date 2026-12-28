@@ -88,6 +88,22 @@ before its first session here. From then on, use only one of the two rigs for it
 A mouse without files is refused, unless `--new-mouse` says that it never did this task. The
 state before each update is kept in `backups/`.
 
+## From the monitor
+
+With `--operator-control`, `rpi_rig_monitor` starts and ends both protocols without a
+terminal. The [adapter guide](operator_control_protocol_adapter.md#spout-training-and-reward-conditioning-launch)
+describes the commands.
+
+To add them to the monitor's page, copy the objects in `config/monitor/spout_training.json` and
+`config/monitor/reward_conditioning.json` into the `protocols` list of
+`/etc/rpi-rig-monitor/protocols.json`. Replace `rig-01_local.toml` with the profile of your rig,
+and remove `--cameras` if it has none.
+
+These entries never wait for the operator after START: they use automatic bait and
+`--start-immediately`. The monitor does not know the commands `begin_task` and `test_suction`
+yet. Until it does, a session with manual bait, or conditioning without
+`--start-immediately`, could only be stopped from its page.
+
 ## Files of a session
 
 The names and columns follow the older rigs, so existing analysis can read them.

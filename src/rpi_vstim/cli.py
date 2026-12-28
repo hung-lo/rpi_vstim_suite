@@ -5,10 +5,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import signal
 import socket
-import stat
 import sys
 import time
 from dataclasses import replace
@@ -19,20 +17,13 @@ from . import __version__
 from .audio import AudioError, FakeAudio, SoundDeviceAudio
 from .behavior_cli import COMMANDS as BEHAVIOR_COMMANDS
 from .behavior_cli import add_behavior_parsers, behavior_command
-from .control import (
-    ExperimentControl,
-    ExperimentState,
-    UnixControlServer,
-    default_control_socket_path,
-)
+from .control import ExperimentControl
 from .core.config import CameraDeviceConfig, ConfigError, DisplayConfig, load_config
 from .core.dry_run import build_dry_run_report
-from .core.interrupts import session_signals
 from .core.natural_image_demo import (
     AudioCoexistenceSettings,
     prepare_natural_image_demo,
     run_natural_image_demo,
-    write_operator_control_metadata,
 )
 from .core.runtime import run_simulated_session
 from .core.session import inspect_session
@@ -68,6 +59,12 @@ from .hardware.water_service import (
     validate_service_button_gpio,
     validate_service_seconds,
 )
+from .operator_session import (
+    add_operator_options,
+    load_operator_session_metadata,
+    refuse_operator_options,
+    run_operator_session,
+)
 from .protocols import available_protocols, get_protocol
 from .protocols.audio_pilot import AudioPilotSettings, run_audio_pilot
 from .telemetry.benchmark import run_benchmark
@@ -83,53 +80,25 @@ def _load_operator_session_metadata(
     mouse_id: str,
     image_count: int | None,
 ) -> dict[str, object] | None:
-    """Read and validate the supervisor's immutable launch provenance sidecar."""
-    if path is None:
-        return None
-    try:
-        info = path.lstat()
-        if (not stat.S_ISREG(info.st_mode) or path.is_symlink()
-                or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o600
-                or info.st_size > 65536):
-            raise ConfigError("operator session metadata permissions or size are invalid")
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except ConfigError:
-        raise
-    except (OSError, ValueError) as exc:
-        raise ConfigError("operator session metadata is unreadable or malformed") from exc
-    expected = {"schema_version", "session_id", "protocol_id", "engine_protocol_id",
-                "preset_id", "subject_id", "profile", "parameters", "parameter_overrides"}
-    if not isinstance(value, dict) or set(value) != expected:
-        raise ConfigError("operator session metadata has an invalid schema")
-    if type(value["schema_version"]) is not int or value["schema_version"] != 1:
-        raise ConfigError("operator session metadata has an unsupported schema version")
-    if (value["session_id"] != session_id
-            or value["protocol_id"] != "natural_images"
-            or value["engine_protocol_id"] != "natural-images"
-            or not isinstance(value["preset_id"], str)
-            or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", value["preset_id"])
-            or value["subject_id"] != mouse_id):
-        raise ConfigError("operator session metadata does not match this Natural Images launch")
-    parameters = value["parameters"]
-    overrides = value["parameter_overrides"]
-    if (not isinstance(parameters, dict) or set(parameters) != {"image_count"}
-            or type(parameters["image_count"]) is not int
-            or parameters["image_count"] < 1 or parameters["image_count"] > 2800
-            or parameters["image_count"] != image_count
-            or not isinstance(overrides, dict) or set(overrides) - set(parameters)
-            or any(type(item) is not int or item < 1 or item > 2800
-                   for item in overrides.values())):
-        raise ConfigError("operator session metadata parameters do not match the resolved plan")
-    profile = value["profile"]
-    if profile is not None:
-        if (not isinstance(profile, dict) or set(profile) != {"profile_id", "name", "version"}
-                or not isinstance(profile["profile_id"], str)
-                or not re.fullmatch(r"profile-[0-9a-f]{32}", profile["profile_id"])
-                or not isinstance(profile["name"], str) or not profile["name"]
-                or len(profile["name"]) > 64 or type(profile["version"]) is not int
-                or profile["version"] < 1):
-            raise ConfigError("operator session metadata profile identity is invalid")
-    return value
+    """The supervisor's provenance sidecar, checked against this natural-image launch."""
+
+    def parameters_match(parameters: dict, overrides: dict) -> bool:
+        return (
+            set(parameters) == {"image_count"}
+            and parameters["image_count"] == image_count
+            and all(
+                type(count) is int and 1 <= count <= 2800
+                for count in (parameters["image_count"], *overrides.values())
+            )
+        )
+
+    return load_operator_session_metadata(
+        path,
+        session_id=session_id,
+        mouse_id=mouse_id,
+        protocol="natural-images",
+        parameters_match=parameters_match,
+    )
 
 
 class InteractiveDisplaySelectionCancelled(Exception):
@@ -374,21 +343,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="audio pilot profile containing the unique USB device match and gains",
     )
     natural_image_run.add_argument("--native-binary", type=Path)
-    natural_image_run.add_argument("--operator-control", action="store_true", help="wait in READY for local supervisor commands")
     natural_image_run.add_argument(
         "--simulate", action="store_true",
         help="use a fake display and simulated session; requires --output-root",
     )
-    natural_image_run.add_argument("--control-socket", type=Path, help="owner-only Unix control socket path")
-    natural_image_run.add_argument(
-        "--control-state-file", type=Path,
-        help="unique path for durable owner-only operator lifecycle JSON",
-    )
-    natural_image_run.add_argument(
-        "--operator-session-metadata", type=Path,
-        help="supervisor-created parameter/profile provenance JSON",
-    )
-    natural_image_run.add_argument("--telemetry-port", type=int, help="optional local UDP status destination port")
+    add_operator_options(natural_image_run)
     natural_image_run.add_argument("--json", action="store_true", dest="as_json")
 
     audio_pilot = commands.add_parser("audio-pilot", help="run the engineering USB-audio pilot")
@@ -463,137 +422,6 @@ def _doctor(config_path: Path | None, as_json: bool) -> int:
         for key, value in result.items():
             print(f"{key}: {json.dumps(value, sort_keys=True)}")
     return 0
-
-
-# The session runs on a worker thread, which cannot receive signals itself.
-@session_signals()
-def _run_operator_session(
-    *,
-    session_id: str,
-    protocol: str,
-    prepare,
-    run,
-    socket_path: Path | None,
-    state_file_path: Path | None,
-    telemetry_port: int | None,
-) -> int:
-    control: ExperimentControl | None = None
-    endpoint: UnixControlServer | None = None
-    telemetry = None
-    sequence = 0
-
-    def publish_status() -> None:
-        nonlocal sequence
-        if telemetry is None:
-            return
-        status = control.status()
-        protocol_state = status["protocol_state"]
-        stimulus_state = protocol_state.get("stimulus_state")
-        if status["state"] in {"COMPLETE", "ERROR", "ABORTED"}:
-            stimulus_state = {
-                "phase": status["state"], "stimulus_kind": "gray", "image_id": None,
-                "image_index": None, "image_filename": None, "sequence_index": None,
-            }
-        telemetry.publish(TelemetryMessage(
-            "lifecycle", session_id, protocol, status["state"],
-            sequence_number=sequence,
-            session=status["session"],
-            hardware=status["hardware"],
-            integrity=status["integrity"],
-            protocol_state=protocol_state,
-            stimulus_state=stimulus_state,
-            lick_state=protocol_state.get("lick_state"),
-            capabilities=status["capabilities"],
-            elapsed_s=status["elapsed_s"],
-            eta_s=status["eta_s"],
-            control_schema_version=status["control_schema_version"],
-        ))
-        sequence += 1
-
-    try:
-        control = ExperimentControl(
-            session_id=session_id,
-            protocol=protocol,
-            run=run,
-            control_state_file=state_file_path,
-        )
-        endpoint = UnixControlServer(
-            socket_path or default_control_socket_path(session_id), control.handle_request
-        )
-        if telemetry_port is not None:
-            if not 1 <= telemetry_port <= 65_535:
-                raise ValueError("telemetry port must be between 1 and 65535")
-            try:
-                telemetry = UdpTelemetryPublisher("127.0.0.1", telemetry_port)
-            except OSError as exc:
-                print(f"warning: optional telemetry unavailable: {exc}", file=sys.stderr)
-        endpoint.start()
-        prepared = prepare()
-        control.planned_duration_s = prepared["duration_s"]
-        if isinstance(prepared.get("protocol_state"), dict):
-            control.update_snapshot(protocol_state=prepared["protocol_state"])
-        if control.state == ExperimentState.PREPARING:
-            control.mark_ready()
-        print(json.dumps({
-            "session_id": session_id,
-            "protocol": protocol,
-            "state": control.state.value,
-            "control_socket": str(endpoint.path),
-            "control_state_file": str(state_file_path) if state_file_path else None,
-            "control_instance_id": control.control_instance_id,
-            "capabilities": control.status()["capabilities"],
-            "resolved_display": prepared.get("resolved_display"),
-            "output_location": prepared.get("output_location"),
-        }, sort_keys=True), flush=True)
-        if telemetry is not None:
-            publish_status()
-        while not control.wait(0.5):
-            publish_status()
-        control.join()
-        publish_status()
-        result = control.result
-        session_root = None
-        if result is not None:
-            session_root = getattr(result, "session_root", None)
-            if session_root is None:
-                session = getattr(result, "session", None)
-                session_root = getattr(getattr(session, "context", None), "session_root", None)
-            if session_root is not None:
-                write_operator_control_metadata(Path(session_root), control.provenance())
-        status = control.status()
-        print(json.dumps({
-            "session_id": session_id,
-            "protocol": protocol,
-            "state": status["state"],
-            "session_root": str(session_root) if session_root else None,
-            "error": status["error"],
-        }, sort_keys=True))
-        if status["state"] == "COMPLETE":
-            return 0
-        return 130 if status["state"] == "ABORTED" else 1
-    except KeyboardInterrupt:
-        if control is not None:
-            control.handle_request({
-                "schema_version": 1,
-                "request_id": f"local-ctrl-c-{time.monotonic_ns()}",
-                "command": "abort",
-            })
-            control.wait()
-            control.join()
-        return 130
-    except Exception as exc:  # noqa: BLE001 - preserve a durable ERROR for preparation failures.
-        if control is not None:
-            try:
-                control.fail_preparation(str(exc))
-            except Exception as state_error:  # noqa: BLE001 - keep the original failure primary.
-                print(f"operator state persistence failed: {state_error}", file=sys.stderr)
-        print(f"operator-controlled run failed: {exc}", file=sys.stderr)
-        return 2
-    finally:
-        if endpoint is not None:
-            endpoint.close()
-        if telemetry is not None:
-            telemetry.close()
 
 
 def _telemetry_demo(messages: int) -> dict[str, object]:
@@ -977,7 +805,7 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 prepared_run = {}
 
-                def prepare_natural_images() -> dict[str, object]:
+                def prepare_natural_images(_control, _telemetry) -> dict[str, object]:
                     prepared_run["plan"] = prepare_natural_image_demo(
                         config,
                         seed=args.seed,
@@ -1031,7 +859,7 @@ def main(argv: list[str] | None = None) -> int:
                         operator_session_metadata=operator_session_metadata,
                     )
 
-                return _run_operator_session(
+                return run_operator_session(
                     session_id=session_id,
                     protocol="natural-images",
                     prepare=prepare_natural_images,
@@ -1040,16 +868,7 @@ def main(argv: list[str] | None = None) -> int:
                     state_file_path=args.control_state_file,
                     telemetry_port=args.telemetry_port,
                 )
-            if (
-                args.control_socket is not None
-                or args.control_state_file is not None
-                or args.operator_session_metadata is not None
-                or args.telemetry_port is not None
-            ):
-                raise ConfigError(
-                    "--control-socket, --control-state-file, --operator-session-metadata, and --telemetry-port "
-                    "require --operator-control"
-                )
+            refuse_operator_options(args)
             interactive_inventory = None
             stimulus_connector = args.stimulus_connector
             selection_source = "cli" if stimulus_connector is not None else None

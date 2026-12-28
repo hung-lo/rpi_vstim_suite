@@ -44,6 +44,9 @@ class TerminalKeys:
             settings, self._settings = self._settings, None
             termios.tcsetattr(self._fd, termios.TCSADRAIN, settings)
 
+    def offer(self, **_keys: str | None) -> None:
+        """Only for sessions controlled by the monitor; a terminal can always be typed in."""
+
     def poll(self) -> str | None:
         """Return one pressed key, or None."""
         if self._settings is None:

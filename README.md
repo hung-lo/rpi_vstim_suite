@@ -9,6 +9,22 @@ included.
 **Status: v0.1 internal lab prototype / research software.** This is not production
 certification, and not every protocol or behavioral apparatus is validated.
 
+## Use it with rpi_rig_monitor
+
+This repository is made to be used together with
+**[rpi_rig_monitor](https://github.com/hung-lo/rpi_rig_monitor)**:
+
+- `rpi_vstim_suite` (this repository) runs the experiments on the Pi: display, cameras,
+  water, timing, and data files.
+- `rpi_rig_monitor` is the web page for it. From another computer on the lab network, people
+  use it to start, stop, and watch those experiments, without a terminal on the Pi.
+
+Install both on the rig's Pi, and follow the monitor's README to connect them. Natural images,
+spout training, and reward conditioning can be started from the page; its protocol list needs
+an entry for each, and [`config/monitor`](config/monitor) has those of the two water protocols.
+So far, the two water protocols have only been started from the page in simulation. Everything
+else is started from the command line, which also works without the monitor.
+
 ## Supported platform
 
 Raspberry Pi 5 with Debian 13/Trixie and Python `>=3.13,<3.14` is the validated
@@ -315,17 +331,16 @@ instead of creating parallel timing-critical implementations.
                          rpi_rig_monitor
                                 |
                   common operator-control contract
-                         (under development)
                          /                 \
                         /                   \
           rpi_vstim_suite              specialized task repo
           visual protocols                  Go/NoGo
 ```
 
-An eventual monitor integration should use a shared operator-control contract;
-it does not require every task to be merged into this repository. See
-[contribution guidance](CONTRIBUTING.md). Natural-image runs already support
-[operator control](docs/operator_control_protocol_adapter.md).
+[`rpi_rig_monitor`](https://github.com/hung-lo/rpi_rig_monitor) can control any task that
+follows the [operator-control contract](docs/operator_control_protocol_adapter.md), as natural
+images, spout training, and reward conditioning do. The task does not have to be merged into
+this repository. See [contribution guidance](CONTRIBUTING.md).
 
 ## Licensing
 

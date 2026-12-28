@@ -78,6 +78,55 @@ PREPARE. It copies the accepted snapshot to
 present in `resolved_config.json` and the seeded plan. The sidecar is optional
 for older deployments and does not alter the Unix control-v1 message schema.
 
+For spout training and reward conditioning, the sidecar's parameters are the names of the
+command-line options with underscores, such as `max_rewards`, `bait_drops`, or
+`pre_background_min`. Each must be a number and equal to the value of that option in the same
+launch. `_SUPERVISOR_PARAMETERS` in `behavior_cli.py` lists them.
+
+## Spout-training and reward-conditioning launch
+
+Both `run` commands take the same operator options as natural images, and keep their own:
+
+```bash
+rpi-vstim spout-training run --mouse-id test --simulate --bait-mode manual \
+  --output-root /tmp/vstim-sessions --session-id water-simulation \
+  --operator-control --control-socket /tmp/water-simulation.sock --telemetry-port 5055
+```
+
+PREPARING checks everything the session needs: the settings and water plan, free storage,
+the mouse files, that no other session uses the reward valve, the connected display and
+cameras, and it loads the images. READY holds none of these. No session folder or mouse file
+exists yet, and no valve can open. START opens the session.
+
+Nothing waits for a key. Where a person at a terminal would press one, the session offers a
+command instead:
+
+| Command | Capability | Offered | Same as the key |
+|---|---|---|---|
+| `{"command":"deliver_bait","channel":"left"}` | `bait_left` | manual bait of spout training; before the first baseline of conditioning (a test drop) | Enter; R |
+| `{"command":"begin_task"}` | `begin_task` | the same two moments: starts training, or the first baseline | S; Enter |
+| `{"command":"test_suction"}` | `test_suction` | before the first baseline of conditioning | V |
+
+With `--bait-mode auto` or `none`, or with `--start-immediately`, a session offers none of
+them and needs only START. `left` is the only channel, because these sessions only open the
+valve wired as `reward_left`.
+
+A command is advertised only while it can be carried out, and every drop passes the same
+checks as in a terminal. `bait_left` disappears when one more drop would exceed the bait limit
+or leave too little of `max_session_water_ul` for the planned rewards. The valve process
+checks both limits once more. An accepted command withdraws the offer until it has been
+carried out, so a double click gives one drop. Acceptance does not mean that the water came:
+`bait_drop_count` and `bait_water_ul` in `protocol_state` go up when it did.
+
+STOP finishes what has begun, up to the suction that clears the drop, and then ends the
+session as COMPLETE. In conditioning this takes up to about 6 s. The files are marked
+`stopped_early_by_operator`, the quality check "the session ran to its end" fails, and
+the session does not count for the mouse. ABORT closes the valves at once and ends the session as
+ABORTED. Both save everything recorded until then. After STOP, ABORT is no longer accepted.
+
+[`config/monitor`](../config/monitor) has the entries of both protocols for the monitor's
+protocol list.
+
 ## Socket messages
 
 The transport is one UTF-8 JSON object per connection, terminated by a newline.
@@ -171,8 +220,13 @@ control = ExperimentControl(
 
 The engine rejects actions that are not advertised or are invalid for the
 current state. Accepted semantic actions are recorded as `OPERATOR_ACTION` in
-the session event stream with source, channel, request ID, and result. No reward
-output is wired through this interface in the current natural-image adapter.
+the session event stream with source, channel, request ID, and result. The natural-image
+adapter offers no reward output.
+
+Two more actions have no channel and are only valid while RUNNING: `begin_task` and
+`test_suction`. Their capabilities are listed only by sessions that can offer them. A
+protocol that reads keys in a terminal can use `RemoteKeys` in place of `TerminalKeys`, so
+that commands and keys run the same code.
 
 ## Telemetry boundary
 
@@ -192,5 +246,6 @@ only after START, polls its `stop_requested` and `abort_requested` flags at safe
 protocol boundaries, performs normal cleanup, and returns COMPLETE, ABORTED, or
 an error result. Bind its operator events to that session's authoritative event
 writer. Advertise only the semantic actions the protocol can safely perform.
-This adapter is currently integrated with natural images only; drifting
-gratings, retinotopy, and Go/NoGo are not wired to it.
+`run_operator_session` in `operator_session.py` does the rest: the socket, the state file, the
+status packets, and stop signals. Natural images, spout training, and reward conditioning use
+it; drifting gratings, retinotopy, and Go/NoGo do not yet.

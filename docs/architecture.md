@@ -5,7 +5,8 @@ planners,
 display, hardware, local camera, and telemetry boundaries. The production
 experiment runtime is one Raspberry Pi 5 owning stimulus presentation,
 GPIO/lick/reward control, session logging, telemetry, and two local cameras.
-`rpi_rig_monitor` remains a separate monitor Pi and repository.
+[`rpi_rig_monitor`](https://github.com/hung-lo/rpi_rig_monitor) is a separate repository. It runs
+on the same Pi, and starts and watches these experiments from a web page.
 
 Phase 00 and overnight simulation use only the fake display, simulated
 hardware, and null or bounded in-memory telemetry publisher on a desktop. The

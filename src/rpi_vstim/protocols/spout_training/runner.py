@@ -20,6 +20,7 @@ from rpi_vstim.protocols.behavior import (
     BehaviorSession,
     BehaviorSessionError,
     OperatorStop,
+    PreparedSession,
     RunOptions,
     Segment,
     legacy_event_type,
@@ -80,6 +81,7 @@ class _Training:
         self.abort_requested = False
         # (time, training index, reward command) of each episode, to label licks later.
         self.episodes: list[tuple[int, int | str, str]] = []
+        session.details = lambda: {"bait_drops_licked": self.baits_contacted}
 
     def _evaluate(self) -> dict[str, Any]:
         return evaluate_training_criterion(
@@ -103,9 +105,13 @@ class _Training:
         elif settings.bait_mode == "auto":
             for index in range(1, settings.bait_drops + 1):
                 started_ns = time.monotonic_ns()
+                session.end_if_asked()
                 self._bait("auto")
                 if index < settings.bait_drops:
-                    session.wait_until_ns(started_ns + round(settings.bait_interval_s * _SECOND))
+                    session.wait_until_ns(
+                        started_ns + round(settings.bait_interval_s * _SECOND),
+                        tick=session.end_if_asked,
+                    )
             self._pause("SETTLE", settings.settle_s)
         session.phase = "TRAINING"
         self._train()
@@ -114,7 +120,9 @@ class _Training:
         if seconds > 0:
             self.session.phase = phase
             self.session.say(f"{phase.replace('_', ' ').lower()}: {seconds:g} s")
-            self.session.wait_until_ns(time.monotonic_ns() + round(seconds * _SECOND))
+            self.session.wait_until_ns(
+                time.monotonic_ns() + round(seconds * _SECOND), tick=self.session.end_if_asked
+            )
 
     # Bait
 
@@ -130,9 +138,16 @@ class _Training:
     def _bait_by_hand(self) -> None:
         session = self.session
         session.keys.discard()
-        session.say("Manual bait: Enter = one drop, S = start training, Q = abort")
+        session.say(
+            "Manual bait: Enter = one drop, S = start training, Q = abort"
+            if session.control is None
+            else "Manual bait: waiting for the monitor"
+        )
         while not (self.start_requested or self.abort_requested):
             session.check()
+            session.end_if_asked()
+            allowed = session.bait_allowed(self.baits)
+            session.keys.offer(begin_task="s", deliver_bait="\n" if allowed else None)
             if self._read_keys():
                 if session.bait_allowed(self.baits):
                     self._bait("manual")
@@ -143,6 +158,8 @@ class _Training:
             raise OperatorStop("manual bait aborted by operator")
 
     def _bait(self, source: str) -> None:
+        if source == "manual":
+            self.session.keys.offer(begin_task="s")
         self.baits += 1
         row = self._episode(f"bait-{self.baits}", "bait", None, tick=self._read_keys, source=source)
         self.baits_contacted += row["retrieval_success"]
@@ -174,13 +191,16 @@ class _Training:
             **command,
         )
         delivered, missed = f"{kind.upper()}_DELIVERED", f"{kind.upper()}_MISSED"
+        cancelled = "COMMAND_CANCELLED"
         wait_s = max(0.0, ((target_ns or 0) - time.monotonic_ns()) / _SECOND)
         session.wait_until(
-            lambda: session.outcome(delivered, name) or session.outcome(missed, name),
+            lambda: any(session.outcome(end, name) for end in (delivered, missed, cancelled)),
             what=f"the valve ({name})",
             timeout_s=wait_s + _EPISODE_MARGIN_S,
-            tick=tick,
+            tick=tick or session.withdraw_if_asked,
         )
+        if session.outcome(cancelled, name):
+            session.end_if_asked()
         reward = session.outcome(delivered, name)
         if reward is None:
             raise BehaviorSessionError(f"{name} could not be delivered on time")
@@ -245,6 +265,7 @@ class _Training:
         write_csv(session.path("planned_rewards.csv"), self.schedule, PLANNED_COLUMNS)
         previous_on_ns = None
         for planned in self.schedule:
+            session.end_if_asked()
             index = planned["training_reward_index"]
             target_ns = planned["planned_reward_target_monotonic_ns"]
             if previous_on_ns is not None:
@@ -326,6 +347,7 @@ class _Training:
             "training_reward_count": len(self.rows),
             "retrieval_success_count": sum(row["retrieval_success"] for row in self.rows),
             "training_passed": self.passed,
+            **session.early_stop(),
             "planned_training_water_ul": session.planned_task_water_ul,
             **counts,
         }
@@ -375,7 +397,7 @@ class _Training:
                 value for name, value in counts.items() if name.endswith("_missed")
             ),
             "the outputs were closed": bool(summary.get("outputs_closed")),
-            "the session ran to its end": session.status == "COMPLETE",
+            "the session ran to its end": session.ran_to_its_end,
         }
         return {
             "qc_pass": all(checks.values()),
@@ -396,7 +418,18 @@ def run_spout_training(
     *,
     say: Callable[[str], None] | None = None,
 ) -> BehaviorResult:
-    if settings.bait_mode == "manual" and not TerminalKeys().available:
+    return prepare_spout_training(config, settings, options, say=say).run()
+
+
+def prepare_spout_training(
+    config: Config,
+    settings: SpoutTrainingSettings,
+    options: RunOptions,
+    *,
+    say: Callable[[str], None] | None = None,
+) -> PreparedSession:
+    keyboard = options.control is None
+    if settings.bait_mode == "manual" and keyboard and not TerminalKeys().available:
         raise ConfigError(
             "manual bait needs an interactive terminal; use --bait-mode auto or --bait-mode none"
         )
@@ -420,4 +453,6 @@ def run_spout_training(
         )
     settings = replace(settings, reward_volume_ul=session.reward_volume_ul)
     training = _Training(session, settings)
-    return session.run(build_plan(settings), training.body, training.report)
+    return PreparedSession(
+        session, lambda: session.run(build_plan(settings), training.body, training.report)
+    )

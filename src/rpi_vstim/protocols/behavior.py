@@ -22,13 +22,16 @@ from pathlib import Path
 from threading import Event, Thread
 from typing import Any
 
-from rpi_vstim.camera.session import SessionCameras
+from rpi_vstim.camera.identity import enumerate_rpicam_cameras
+from rpi_vstim.camera.session import SessionCameras, resolve_session_cameras
+from rpi_vstim.control import ExperimentControl, RemoteKeys
 from rpi_vstim.core.clock_check import ClockCheck
 from rpi_vstim.core.config import Config, ConfigError
 from rpi_vstim.core.interrupts import defer_session_signals, session_signals
 from rpi_vstim.core.messages import operator_messages
 from rpi_vstim.core.preflight import PreflightReport
 from rpi_vstim.core.session import atomic_write_json, new_session
+from rpi_vstim.core.storage import prepare_session_output_root
 from rpi_vstim.core.terminal_keys import TerminalKeys
 from rpi_vstim.core.unified_events import SessionClock, UnifiedEventStream
 from rpi_vstim.display.fake import FakeDisplayBackend
@@ -37,6 +40,7 @@ from rpi_vstim.display.photodiode import PhotodiodePatch
 from rpi_vstim.display.renderer import ProductionFrameRenderer
 from rpi_vstim.display.transport import DisplaySequenceFrame, DisplaySequenceMetadata, LiveFlip
 from rpi_vstim.hardware.behavior_worker import BehaviorHardware, WorkerSetup, worker_setup
+from rpi_vstim.hardware.ownership import RewardHardwareOwnership
 from rpi_vstim.telemetry.payloads import TelemetryMessage
 from rpi_vstim.telemetry.publisher import TelemetryPublisher, UdpTelemetryPublisher
 
@@ -54,7 +58,10 @@ class BehaviorSessionError(RuntimeError):
 
 @dataclass(frozen=True)
 class Segment:
-    """One picture held on the screen for a number of frames, or until `done` is true."""
+    """One picture held on the screen for a number of frames, and until `done` is true.
+
+    With both, whichever comes first ends it.
+    """
 
     event_id: str
     payload: bytes
@@ -65,8 +72,8 @@ class Segment:
     trial_id: str = ""
 
     def continues(self, frames_sent: int) -> bool:
-        if self.frame_count is not None:
-            return frames_sent < self.frame_count
+        if self.frame_count is not None and frames_sent >= self.frame_count:
+            return False
         return not self.done()
 
 
@@ -178,6 +185,11 @@ class RunOptions:
     native_binary: Path | str | None = None
     display_factory: Callable[[], Any] | None = None
     camera_options: dict[str, Any] = field(default_factory=dict)
+    control: ExperimentControl | None = None
+    """The monitor starts and stops the session, and stands in for the keyboard."""
+    telemetry: TelemetryPublisher | None = None
+    """Where to report instead of what the rig profile says."""
+    operator_metadata: dict[str, Any] | None = None
 
     @property
     def dry(self) -> bool:
@@ -194,6 +206,21 @@ class BehaviorResult:
     @property
     def ok(self) -> bool:
         return self.status == "COMPLETE"
+
+
+@dataclass(frozen=True)
+class PreparedSession:
+    """A session whose settings are accepted, before anything is opened or created."""
+
+    session: BehaviorSession
+    run: Callable[[], BehaviorResult]
+    load: Callable[[], None] = lambda: None
+    """Slow work that `run` would otherwise do after the start."""
+
+    def preflight(self) -> None:
+        """Do ahead of the start whatever can fail or takes time, and leave nothing open."""
+        self.session.preflight()
+        self.load()
 
 
 def settings_from_config(kind: type, config: Config, protocol: str, **overrides: Any) -> Any:
@@ -322,7 +349,15 @@ class BehaviorSession:
         self.lick_times_ns: list[int] = []
         self.hardware_summary: dict[str, Any] = {}
         self.cleanup_errors: list[str] = []
-        self.keys = TerminalKeys()
+        self.control = options.control
+        self.keys = TerminalKeys() if self.control is None else RemoteKeys(self.control)
+        self.stopped_early = False
+        self.details: Callable[[], dict[str, Any]] = dict
+        """The protocol's own part of the state shown on the monitor."""
+        self._water: dict[str, float] = {}
+        self._bait_drops = 0
+        self._outcome: dict[str, Any] = {}
+        self._withdrawn = False
         self.screen: Screen | None = None
         self.hardware = BehaviorHardware(self.setup, on_event=self._on_hardware_event)
         self._by_command: dict[tuple[str, str], dict[str, Any]] = {}
@@ -337,8 +372,10 @@ class BehaviorSession:
         self._cameras: SessionCameras | None = None
         self._display: Any = None
         self._stream: UnifiedEventStream | None = None
-        self._telemetry = TelemetryPublisher()
+        self._telemetry = options.telemetry or TelemetryPublisher()
         self._telemetry_sequence = 0
+        if self.control is not None:
+            self.control.bind_protocol_state(self._state)
 
     # Records
 
@@ -369,6 +406,11 @@ class BehaviorSession:
             self.lick_times_ns.append(monotonic_ns)
         if command_id := values.get("command_id"):
             self._by_command[name, command_id] = event
+        self._bait_drops += name == "BAIT_DELIVERED"
+        if "session_water_ul" in values:
+            self._water = {
+                key: values[key] for key in ("task_water_ul", "bait_water_ul", "session_water_ul")
+            }
         self.record(name, monotonic_ns, **values)
 
     def outcome(self, name: str, command_id: str) -> dict[str, Any] | None:
@@ -393,6 +435,23 @@ class BehaviorSession:
                 protocol_state=state,
             )
         )
+
+    def _state(self) -> dict[str, Any]:
+        """What the monitor shows between drops and trials. Called from its own thread."""
+        return {
+            "protocol_version": self.version,
+            "phase": self.phase,
+            "bait_drop_count": self._bait_drops,
+            "bait_water_limit_ul": self.config.operator_controls.max_manual_bait_water_ul,
+            **self._water,
+            **self.details(),
+            **self._outcome,
+        }
+
+    def _on_operator_event(self, item: dict[str, Any]) -> None:
+        values = dict(item)
+        values.pop("utc_time")
+        self.record(values.pop("event"), values.pop("monotonic_ns"), **values)
 
     # Pictures
 
@@ -428,8 +487,32 @@ class BehaviorSession:
 
     # Running
 
+    @property
+    def stop_requested(self) -> bool:
+        """The monitor asked for an orderly end: finish the drop or trial, then stop."""
+        return self.control is not None and self.control.stop_requested
+
+    def end_if_asked(self) -> None:
+        """Stop here if the monitor asked for it; only call this between drops."""
+        if self.stop_requested:
+            raise EndedEarly("stopped by the operator")
+
+    def withdraw_if_asked(self) -> None:
+        """After a stop request, take back the actions that still wait for their time."""
+        if self.stop_requested and not self._withdrawn:
+            self._withdrawn = True
+            self.hardware.cancel_pending()
+
     def check(self) -> None:
-        """Raise as soon as a part of the session has failed."""
+        """Raise as soon as a part of the session has failed, or the monitor aborts it."""
+        self._check_parts()
+        self._check_abort()
+
+    def _check_abort(self) -> None:
+        if self.control is not None and self.control.abort_requested:
+            raise OperatorStop("aborted by the operator")
+
+    def _check_parts(self) -> None:
         if self.hardware.failure:
             raise BehaviorSessionError(self.hardware.failure)
         if self._cameras is not None and self._cameras.failure:
@@ -482,10 +565,32 @@ class BehaviorSession:
         )
         self.check()
 
+    def preflight(self) -> None:
+        """Find out now what would otherwise make the start fail; nothing stays open."""
+        options, config = self.options, self.config
+        prepare_session_output_root(config.paths.output_root)
+        root = config.paths.output_root / options.session_id
+        if root.exists() or root.is_symlink():
+            raise FileExistsError(f"session already exists: {options.session_id}")
+        if self.setup.ownership_path is not None:
+            with RewardHardwareOwnership(self.setup.ownership_path):
+                pass
+        self._check_abort()
+        if options.use_cameras:
+            resolve_session_cameras(config, root, enumerate_rpicam_cameras)
+            self._check_abort()
+        if not options.simulate and options.display_factory is None:
+            display = KmsDisplayBackend(native_binary=options.native_binary)
+            display.open(config.display)
+            display.close()
+            self._check_abort()
+
     def _start(self, plan: Any) -> None:
         options, config = self.options, self.config
         self.record("SESSION_START", protocol=self.protocol, seed=options.seed, dry_run=options.dry)
         self.record("CLOCK_SYNC", self.clock.reference_monotonic_ns, **self.clock.sync_fields())
+        if self.control is not None:
+            self.control.bind_event_sink(self._on_operator_event)
         self._clock_check.start()
         self.output.write_plan(plan)
         self.output.write_preflight_report(
@@ -509,12 +614,15 @@ class BehaviorSession:
                 "gpio_outputs_acquired": not options.dry,
             }
         )
-        if config.telemetry.enabled:
+        if config.telemetry.enabled and options.telemetry is None:
             self._telemetry = UdpTelemetryPublisher(config.telemetry.host, config.telemetry.port)
+        self._check_abort()
         self.hardware.start()
+        self._check_abort()
         if options.use_cameras:
             self._cameras = SessionCameras(config, self.root, self.record, **options.camera_options)
             self._cameras.start()
+            self._check_abort()
         if options.display_factory is not None:
             self._display = options.display_factory()
         elif options.simulate:
@@ -543,6 +651,7 @@ class BehaviorSession:
             protocol_name=self.protocol,
             session_id=options.session_id,
             seed=options.seed,
+            operator_session_metadata=options.operator_metadata,
         )
         self.output.write_initial_outputs()
         self.clock = SessionClock.start(options.session_id)
@@ -562,7 +671,14 @@ class BehaviorSession:
                     body(self)
                     # The experiment is over, so a late Ctrl-C must not cut off saving it.
                     defer_session_signals()
+                    self._end_control()
+                    self._check_abort()
                     self.status = "COMPLETE"
+                except EndedEarly as exc:
+                    defer_session_signals()
+                    self.status = "COMPLETE"
+                    self.stopped_early = True
+                    self.record("SESSION_STOPPED", reason=str(exc))
                 except Exception as exc:  # noqa: BLE001 — saved as the session's error
                     self.error = str(exc) or type(exc).__name__
                     self.record("SESSION_FAILURE", error=self.error)
@@ -573,12 +689,26 @@ class BehaviorSession:
                 )
                 self.record("SESSION_INTERRUPTED", reason=getattr(exc, "signal_name", "SIGINT"))
             defer_session_signals()
+            self._end_control()
             self._shut_down()
             written = self._save(report)
             result = BehaviorResult(self.root, self.status, self.error, written)
             if commit is not None and written.get("qc_pass") and not options.dry:
                 commit(result)
         return result
+
+    def _end_control(self) -> None:
+        """From here on stop and abort are refused: saving must not be interrupted."""
+        if self.control is not None:
+            self.control.mark_finishing()
+
+    def early_stop(self) -> dict[str, bool]:
+        """Marks the files of a session that the monitor stopped before its end."""
+        return {"stopped_early_by_operator": True} if self.stopped_early else {}
+
+    @property
+    def ran_to_its_end(self) -> bool:
+        return self.status == "COMPLETE" and not self.stopped_early
 
     def _step(self, name: str, action: Callable[[], Any]) -> Any:
         try:
@@ -642,7 +772,10 @@ class BehaviorSession:
         emit = self._stream.emit_reliable
         self._step("clock check", lambda: self._clock_check.finish(emit))
         self.record("SESSION_END", status=self.status, error=self.error)
+        self._outcome = {"status": self.status, "qc_pass": bool(written.get("qc_pass"))}
         self._step("telemetry", lambda: self.publish("lifecycle", status=self.status))
+        if self.control is not None:
+            self.control.bind_event_sink(lambda _item: None)
         self._step("telemetry", self._telemetry.close)
         diagnostics = self._step("event log", self._stream.close) or self._stream.diagnostics()
         if diagnostics["dropped_count"] or diagnostics["error_count"]:
@@ -658,6 +791,7 @@ class BehaviorSession:
                     "protocol": self.protocol,
                     "status": self.status,
                     "error": self.error,
+                    **self.early_stop(),
                     "dry_run": self.options.dry,
                     "hardware": self.hardware_summary,
                     "cameras": self._cameras.manifest if self._cameras else [],
@@ -682,6 +816,10 @@ class BehaviorSession:
 
 
 class OperatorStop(KeyboardInterrupt):
-    """The operator ended the session from its own prompt."""
+    """The operator ended the session from its own prompt, or aborted it on the monitor."""
 
     signal_name = "OPERATOR"
+
+
+class EndedEarly(Exception):
+    """The operator asked on the monitor for an orderly end before the plan was done."""
